@@ -1,0 +1,15 @@
+[vendor]
+name = "Mixbox"
+id = "com.twooding.mixbox"
+url = "https://github.com/TWooding/Mixbox"
+au_manufacturer = "LAud"
+
+[[plugin]]
+name = "Mixbox"
+bundle_id = "mixbox"
+crate = "mixbox"
+category = "effect"
+midi_input = false
+fourcc = "Mixb"
+au_tag = "Equalizer"
+vst3_subcategory = "Fx|EQ|Distortion"
