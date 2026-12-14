@@ -240,7 +240,9 @@ impl EditorUi<MixboxParams> for MixboxUi {
             state.set_param(P::OutTrimDb, f64::from(new_trim));
         }
 
-        let (out_l, out_r) = state.telemetry.out_peaks();
+        let (tel_l, tel_r) = state.telemetry.out_peaks();
+        let out_l = tel_l.max(state.get_meter(P::MeterL));
+        let out_r = tel_r.max(state.get_meter(P::MeterR));
         draw_mini_led_meters(ui.painter(), r(840.0, 60.0, 15.0, 118.0), s, out_l, out_r, power_on);
 
         // Request continuous repaint for smooth meter ballistics & AGC readout
@@ -766,7 +768,12 @@ fn draw_center_nameplate(
             egui::StrokeKind::Inside,
         );
 
-        let agc_db = state.telemetry.agc_gain_db();
+        let agc_meter = state.get_meter(P::MeterAgc);
+        let agc_db = if agc_meter >= 0.05 {
+            ((agc_meter - 0.1) / 0.8) * 6.0 - 3.0
+        } else {
+            state.telemetry.agc_gain_db()
+        };
         let agc_text = if !power_on {
             "BYPASS".to_owned()
         } else if !agc_on {

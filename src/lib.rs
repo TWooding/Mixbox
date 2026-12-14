@@ -72,6 +72,10 @@ pub struct MixboxParams {
     pub meter_l: MeterSlot,
     #[meter]
     pub meter_r: MeterSlot,
+    /// AGC gain readout normalized to `[0.0, 1.0]` covering `[-3.0, +3.0] dB`
+    /// (`0.5` = `0.0 dB`), so separate-instance UIs (LV2) receive live AGC telemetry.
+    #[meter]
+    pub meter_agc: MeterSlot,
 
     /// Lock-free telemetry for the faceplate UI.
     #[skip]
@@ -159,8 +163,10 @@ impl PluginLogic for Mixbox {
         );
 
         let (out_l, out_r) = params.telemetry.out_peaks();
+        let agc_norm = (0.1 + 0.8 * ((params.telemetry.agc_gain_db() + 3.0) / 6.0)).clamp(0.1, 0.9);
         context.set_meter(P::MeterL, out_l);
         context.set_meter(P::MeterR, out_r);
+        context.set_meter(P::MeterAgc, agc_norm);
         ProcessStatus::Normal
     }
 

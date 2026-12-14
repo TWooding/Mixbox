@@ -1028,6 +1028,7 @@ dependencies = [
  "truce",
  "truce-clap",
  "truce-egui",
+ "truce-lv2",
  "truce-standalone",
  "truce-test",
  "truce-vst2",
@@ -2182,6 +2183,19 @@ dependencies = [
  "truce-gui-types",
  "truce-params",
  "truce-plugin",
+]
+
+[[package]]
+name = "truce-lv2"
+version = "7.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1f6bb29128d81070520e652f4ab6b575a204dcb152d0dfd5ff90491e4ca2d776"
+dependencies = [
+ "base64",
+ "objc",
+ "truce-core",
+ "truce-params",
+ "x11-dl",
 ]
 
 [[package]]
