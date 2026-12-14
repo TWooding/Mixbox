@@ -251,7 +251,16 @@ jobs:
         run: cargo install --locked truce-format-lv2 --version ${{ env.TRUCE_FORMAT_LV2_VERSION }}
 
       - name: Build & package Linux tarball (x86_64)
-        run: cargo truce package --formats clap,vst3,vst2,lv2,standalone
+        run: |
+          set -euo pipefail
+          # Workaround for cargo-truce 7.0.2 bug: `package/linux.rs` forwards
+          # external formats as `lv2` instead of `--lv2` to `cmd_build`.
+          # Build all plugin bundles + standalone explicitly, then package with `--no-build`.
+          cargo truce build --clap --vst3 --vst2 --lv2
+          cargo build --release -p mixbox --features standalone
+          cp target/release/mixbox-standalone target/bundles/Mixbox.standalone
+          chmod +x target/bundles/Mixbox.standalone
+          cargo truce package --no-build
 
       - name: Validate LV2 bundle
         run: |
