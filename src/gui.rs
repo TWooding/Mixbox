@@ -224,8 +224,8 @@ impl EditorUi<MixboxParams> for MixboxUi {
         );
 
         // Compact HQ 16x / 8x oversampling push-button tucked cleanly beneath TUBE SAT
-        let pres_active = matches!(sat_mode, SaturationMode::Presence | SaturationMode::Both);
-        draw_hq_oversample_button(ui, r(682.0, 196.0, 68.0, 20.0), s, state, power_on && pres_active);
+        let sat_active = !matches!(sat_mode, SaturationMode::Off);
+        draw_hq_oversample_button(ui, r(682.0, 196.0, 68.0, 20.0), s, state, power_on && sat_active);
 
         // 7. Right Output Trim Knob (-6.0 to +6.0 dB) + recessed stereo peak LED bar
         let trim_norm = state.get_param(P::OutTrimDb);
@@ -1191,7 +1191,7 @@ impl MixboxUi {
     }
 }
 
-/// Compact anodized push-button toggling Presence oversampling between `8x` and `HQ 16x`.
+/// Compact anodized push-button toggling tube saturation oversampling between `8x` and `HQ 16x`.
 fn draw_hq_oversample_button(
     ui: &mut egui::Ui,
     btn_rect: egui::Rect,
@@ -1207,7 +1207,7 @@ fn draw_hq_oversample_button(
             egui::Sense::click(),
         )
         .on_hover_text(
-            "Presence Oversampling: 8x (Low CPU) · HQ 16x (Extended HF Openness) · Click to toggle",
+            "Tube Saturation Oversampling (Presence & Airy): 8x (Low CPU) · HQ 16x (Extended HF Openness) · Click to toggle",
         );
 
     let next_on = if resp.clicked() {
@@ -1279,7 +1279,7 @@ fn draw_hq_oversample_button(
             egui::Color32::WHITE,
         );
     } else if next_on {
-        // Dim amber when HQ 16x is armed while Presence is currently unselected
+        // Dim amber when HQ 16x is armed while TUBE SAT is set to CLEAN/OFF
         painter.circle_filled(
             led_pos,
             2.1 * s,
