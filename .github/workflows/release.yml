@@ -1,0 +1,323 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional tag name to publish a GitHub Release (leave empty to only upload workflow artifacts)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_TRUCE_VERSION: "7.0.2"
+  TRUCE_FORMAT_LV2_VERSION: "7.0.0"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Test & Clippy
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: check-ubuntu-24.04
+          cache-bin: false
+
+      - name: Install Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config \
+            libx11-dev libx11-xcb-dev libxcb1-dev libxcb-dri2-0-dev libxcb-icccm4-dev libxcursor-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libxrandr-dev \
+            libgl1-mesa-dev libvulkan-dev \
+            libasound2-dev libjack-jackd2-dev \
+            libfontconfig1-dev libfreetype-dev
+
+      - name: Clippy
+        run: cargo clippy --all-targets --features lv2,rt-paranoid -- -D warnings
+
+      - name: Test
+        run: cargo test --features lv2,rt-paranoid
+
+  package-windows:
+    name: Build & Package (Windows)
+    needs: check
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc,aarch64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-windows-latest
+          cache-bin: false
+
+      - name: Cache cargo-truce
+        id: cache-cargo-truce
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-truce.exe
+          key: cargo-truce-windows-${{ env.CARGO_TRUCE_VERSION }}
+
+      - name: Install cargo-truce
+        if: steps.cache-cargo-truce.outputs.cache-hit != 'true'
+        run: cargo install --locked cargo-truce --version ${{ env.CARGO_TRUCE_VERSION }}
+
+      - name: Install Inno Setup 6
+        run: choco install innosetup --no-progress --yes
+
+      - name: Read version
+        id: meta
+        shell: bash
+        run: |
+          VERSION=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Build & package Windows installer (x64 + ARM64)
+        shell: bash
+        run: cargo truce package --formats clap,vst3,vst2,standalone
+
+      - name: Archive standalone bundles (ZIP)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = "${{ steps.meta.outputs.version }}"
+          $staging = "target/package/windows/plugin/mixbox"
+          New-Item -ItemType Directory -Force -Path "release-assets" | Out-Null
+
+          # Copy Inno Setup universal installer
+          $installers = Get-ChildItem "target/dist/mixbox-*-windows*.exe"
+          if ($installers.Count -eq 0) { throw "No Windows installer found in target/dist/" }
+          Copy-Item $installers "release-assets/"
+
+          # Create manual-install ZIPs per architecture (x64 and arm64)
+          $vst3Subdir = @{ x64 = "x86_64-win"; arm64 = "arm64-win" }
+          foreach ($arch in @("x64", "arm64")) {
+            $bundleDir = "release-assets/_tmp_windows_$arch/Mixbox-$version-windows-$arch"
+            $vst3Dest = "$bundleDir/Mixbox.vst3/Contents/$($vst3Subdir[$arch])"
+            New-Item -ItemType Directory -Force -Path $vst3Dest | Out-Null
+            Copy-Item "$staging/clap/$arch/Mixbox.clap" $bundleDir
+            Copy-Item "$staging/vst2/$arch/Mixbox.dll" $bundleDir
+            Copy-Item "$staging/vst3/Mixbox.vst3/Contents/$($vst3Subdir[$arch])/Mixbox.vst3" $vst3Dest
+            Copy-Item "$staging/standalone/$arch/mixbox-standalone.exe" "$bundleDir/Mixbox.exe"
+
+            Compress-Archive -Path "$bundleDir" -DestinationPath "release-assets/mixbox-$version-windows-$arch.zip" -Force
+          }
+
+          Remove-Item -Recurse -Force "release-assets/_tmp_windows_*"
+          Get-ChildItem "release-assets"
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: mixbox-windows
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 30
+
+  package-macos:
+    name: Build & Package (macOS Universal)
+    needs: check
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin,aarch64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-macos-15
+          cache-bin: false
+
+      - name: Cache cargo-truce
+        id: cache-cargo-truce
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-truce
+          key: cargo-truce-macos-${{ env.CARGO_TRUCE_VERSION }}
+
+      - name: Install cargo-truce
+        if: steps.cache-cargo-truce.outputs.cache-hit != 'true'
+        run: cargo install --locked cargo-truce --version ${{ env.CARGO_TRUCE_VERSION }}
+
+      - name: Read version
+        id: meta
+        run: |
+          VERSION=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Build & package macOS installer (Universal x86_64 + arm64)
+        run: cargo truce package --formats clap,vst3,vst2,standalone --no-notarize
+
+      - name: Archive standalone bundles (ZIP)
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.meta.outputs.version }}"
+          STAGING="target/package/macos/plugin/mixbox"
+          mkdir -p release-assets
+
+          # Copy universal .pkg installer
+          cp target/dist/mixbox-*-macos*.pkg release-assets/
+
+          # Create manual-install ZIP containing universal bundles (preserving symlinks/executable bits)
+          BUNDLE_DIR="release-assets/Mixbox-${VERSION}-macos-universal"
+          mkdir -p "$BUNDLE_DIR"
+          cp -R "$STAGING/Mixbox.clap" "$BUNDLE_DIR/"
+          cp -R "$STAGING/Mixbox.vst3" "$BUNDLE_DIR/"
+          cp -R "$STAGING/Mixbox.vst" "$BUNDLE_DIR/"
+          cp -R "$STAGING/Mixbox.app" "$BUNDLE_DIR/"
+
+          (cd release-assets && ditto -c -k --sequesterRsrc --keepParent "Mixbox-${VERSION}-macos-universal" "mixbox-${VERSION}-macos-universal.zip")
+          rm -rf "$BUNDLE_DIR"
+          ls -la release-assets/
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: mixbox-macos
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 30
+
+  package-linux:
+    name: Build & Package (Linux x86_64)
+    needs: check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-ubuntu-24.04
+          cache-bin: false
+
+      - name: Install Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config \
+            libx11-dev libx11-xcb-dev libxcb1-dev libxcb-dri2-0-dev libxcb-icccm4-dev libxcursor-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libxrandr-dev \
+            libgl1-mesa-dev libvulkan-dev \
+            libasound2-dev libjack-jackd2-dev \
+            libfontconfig1-dev libfreetype-dev \
+            lilv-utils lv2-dev sordi
+
+      - name: Cache cargo-truce
+        id: cache-cargo-truce
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-truce
+          key: cargo-truce-linux-${{ env.CARGO_TRUCE_VERSION }}
+
+      - name: Install cargo-truce
+        if: steps.cache-cargo-truce.outputs.cache-hit != 'true'
+        run: cargo install --locked cargo-truce --version ${{ env.CARGO_TRUCE_VERSION }}
+
+      - name: Cache truce-format-lv2
+        id: cache-truce-format-lv2
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/truce-format-lv2
+          key: truce-format-lv2-linux-${{ env.TRUCE_FORMAT_LV2_VERSION }}
+
+      - name: Install truce-format-lv2
+        if: steps.cache-truce-format-lv2.outputs.cache-hit != 'true'
+        run: cargo install --locked truce-format-lv2 --version ${{ env.TRUCE_FORMAT_LV2_VERSION }}
+
+      - name: Build & package Linux tarball (x86_64)
+        run: cargo truce package --formats clap,vst3,vst2,lv2,standalone
+
+      - name: Validate LV2 bundle
+        run: |
+          set -euo pipefail
+          BUNDLE="target/bundles/mixbox.lv2"
+          test -d "$BUNDLE"
+          lv2_validate "$BUNDLE"/*.ttl
+          SCAN="$(mktemp -d)"
+          ln -s "$(cd "$BUNDLE" && pwd)" "$SCAN/"
+          URIS="$(LV2_PATH="$SCAN" lv2ls)"
+          test "$(grep -c . <<< "$URIS")" -eq 1
+          LV2_PATH="$SCAN" lv2info "$URIS"
+          rm -rf "$SCAN"
+
+      - name: Collect Linux artifacts
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          cp target/dist/mixbox-*-linux-*.tar.gz release-assets/
+          ls -la release-assets/
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: mixbox-linux
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 30
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [package-windows, package-macos, package-linux]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        working-directory: release-assets
+        run: |
+          set -euo pipefail
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.tag }}
+          target_commitish: ${{ github.sha }}
+          prerelease: ${{ contains(startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.tag, '-') }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: release-assets/*
+          body: |
+            ## Downloads
+
+            - **Windows (x64 & ARM64):** Download the `.exe` installer (recommended) or the `.zip` archive matching your architecture for manual installation.
+            - **macOS (Universal — Apple Silicon & Intel):** Download the `.pkg` installer (recommended) or `macos-universal.zip` for manual installation.
+            - **Linux (x86_64):** Download the `.tar.gz` archive (includes `install.sh` plus `clap/`, `vst3/`, `vst/`, `lv2/`, and `standalone/`).
+
+            Each package includes **CLAP**, **VST3**, **VST2**, and **Standalone** (plus **LV2** on Linux).
+
+            > **Note on unsigned builds:** Installers and binaries are currently unsigned. On Windows, SmartScreen may prompt "Windows protected your PC" (click *More info → Run anyway*). On macOS, Gatekeeper may block unsigned bundles (right-click → *Open*, or remove quarantine with `xattr -dr com.apple.quarantine <bundle>`).
