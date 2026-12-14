@@ -2,7 +2,7 @@
 
 ![Mixbox 1U Faceplate](screenshots/default.png)
 
-**Mixbox** is a subtle enhancer and saturation plugin (CLAP, VST3, VST2, and Standalone) for your mix bus, instrument groups, or individual tracks. It is built in Rust with the [Truce](https://truce.audio) framework.
+**Mixbox** is a subtle enhancer and saturation plugin (CLAP, VST3, VST2, LV2, and Standalone) for your mix bus, instrument groups, or individual tracks. It is built in Rust with the [Truce](https://truce.audio) framework.
 
 Mixbox adds gentle top-end sheen and increases clarity without taking away low-end weight or punch. Built as a native translation of a custom FL Studio Patcher preset I refined and used for years, it's now its own plugin. Great on mixes, vocals and even for mastering.
 
@@ -38,6 +38,9 @@ cargo truce build --clap --vst3 --vst2
 
 # Build and install directly into your DAW plug-in folders
 cargo truce install --clap --vst3 --vst2
+
+# Optional: build/install LV2 bundle (requires `cargo install truce-format-lv2`)
+cargo truce install --lv2
 ```
 
 ## Testing
