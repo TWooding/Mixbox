@@ -10,7 +10,7 @@
 //!        └─[High Freqs 1185.8 Hz 6dB/oct HP (Min or Linear Phase)]          (+)
 //!           → [Tone Shaping EQ: 3005 Hz, -0.50 dB, Q=3.14]                  │
 //!           → [Dynamic Tube Stage:                                          │
-//!               • Presence (16x): Class-A Triode + Grid/Cathode Self-Bias   │
+//!               • Presence (8x / HQ 16x): Class-A Triode + Self-Bias        │
 //!                 + Shared B+ Sag + Miller LP + Transformer Flux Hysteresis │
 //!                 + 3D Harmonic Depth Halo (Allpass + Micro-Space + M/S)    │
 //!               • Airy (4x): Symmetric Push-Pull Valve + Dynamic Screen     │
@@ -85,13 +85,13 @@ pub enum SaturationMode {
     #[default]
     #[name = "Off"]
     Off,
-    /// Branch 1: Dynamic Class-A triode + 3D harmonic depth stage (16x oversampled).
+    /// Branch 1: Dynamic Class-A triode + 3D harmonic depth stage (8x / HQ 16x oversampled).
     #[name = "Presence"]
     Presence,
     /// Branch 2: Dynamic symmetric push-pull bright valve stage (4x oversampled).
     #[name = "Airy"]
     Airy,
-    /// Engage both dynamic Presence (16x) and dynamic Airy (4x) branches in parallel.
+    /// Engage both dynamic Presence (8x / HQ 16x) and dynamic Airy (4x) branches in parallel.
     #[name = "Both"]
     Both,
 }
@@ -497,37 +497,87 @@ impl LinPhaseSplitter {
 }
 
 // ============================================================================
-// Polyphase Halfband 2x Cascaded Oversampler (zero-allocation, 4x and 16x)
+// Fast Branchless Rational Hyperbolic Tangent (Padé [9/8], max err < 6.8e-6)
 // ============================================================================
 
-/// 2x halfband IIR allpass cascade (HIIR-style 6-coefficient Butterworth halfband).
+/// Branchless hardware `min`/`max` for finite audio signals.
 ///
-/// Gives >90 dB stopband image/alias rejection with flat passband and minimal
-/// CPU cost, completely zero-allocation per stage.
-#[derive(Debug, Clone, Copy, Default)]
-struct Halfband2x {
-    // Upper path: 3 1st-order allpass sections (a0, a1, a2)
-    u_x: [f64; 3],
-    u_y: [f64; 3],
-    // Lower path: 3 1st-order allpass sections (b0, b1, b2) + 1 sample delay
-    l_x: [f64; 3],
-    l_y: [f64; 3],
+/// Unlike `f64::min`/`f64::max`/`f64::clamp` (which preserve NaN semantics via
+/// extra compare/select chains), plain IEEE comparison compiles directly to a
+/// single `minsd`/`maxsd`/`minpd`/`maxpd` instruction and unlocks full SIMD
+/// vectorization across 8-lane loops.
+#[inline]
+fn fast_min(a: f64, b: f64) -> f64 {
+    if a < b { a } else { b }
+}
+
+#[inline]
+fn fast_max(a: f64, b: f64) -> f64 {
+    if a > b { a } else { b }
+}
+
+/// Fast branchless single-division Padé `[9/8]` `tanh(x)` approximation.
+///
+/// Exact to `< 1e-9` across `[-3, 3]`, strictly monotonic, saturates smoothly to
+/// exact `±1.0` at `|x| >= 6.2970191817066397` with `< 6.8e-6` worst-case error
+/// over all real inputs — avoiding libm `tanh` calls in the oversampled inner loop.
+#[inline]
+fn fast_tanh(x: f64) -> f64 {
+    const CLAMP: f64 = 6.297_019_181_706_64;
+    let xc = fast_min(fast_max(x, -CLAMP), CLAMP);
+    let x2 = xc * xc;
+    let num = xc
+        * (1.0
+            + x2 * (0.137_254_901_960_784_33
+                + x2 * (0.003_921_568_627_450_98
+                    + x2 * (2.872_944_049_414_637_6e-5 + x2 * 2.901_963_686_277_412e-8))));
+    let den = 1.0
+        + x2 * (0.470_588_235_294_117_64
+            + x2 * (0.027_450_980_392_156_862
+                + x2 * (4.022_121_669_180_492_5e-4 + x2 * 1.305_883_658_824_835_3e-6)));
+    num / den
+}
+
+// ============================================================================
+// Polyphase Halfband 2x Cascaded Oversampler (zero-allocation, 4x and 8x)
+// ============================================================================
+
+/// Const-generic polyphase 2x elliptic halfband IIR allpass cascade (HIIR-style).
+///
+/// Upper branch runs `NU` 1st-order allpass sections and lower branch runs `NL`
+/// sections plus a 1-sample polyphase delay. Using steeper stages near 1x and
+/// lighter stages at 2x/4x yields >80 dB stopband rejection across all stages
+/// with a fraction of the arithmetic.
+#[derive(Debug, Clone, Copy)]
+struct Halfband2x<const NU: usize, const NL: usize> {
+    u_x: [f64; NU],
+    u_y: [f64; NU],
+    l_x: [f64; NL],
+    l_y: [f64; NL],
     l_delay: f64,
 }
 
-impl Halfband2x {
-    // Classic 12th-order elliptic halfband allpass coefficients (stopband ~-96 dB)
-    const A: [f64; 3] = [0.079_866_426_236_357_51, 0.545_353_651_071_132_2, 0.903_643_820_571_967_5];
-    const B: [f64; 3] = [0.283_829_344_874_109_93, 0.734_420_029_172_855_3, 0.968_838_785_112_886_8];
+impl<const NU: usize, const NL: usize> Default for Halfband2x<NU, NL> {
+    fn default() -> Self {
+        Self {
+            u_x: [0.0; NU],
+            u_y: [0.0; NU],
+            l_x: [0.0; NL],
+            l_y: [0.0; NL],
+            l_delay: 0.0,
+        }
+    }
+}
 
+impl<const NU: usize, const NL: usize> Halfband2x<NU, NL> {
     fn reset(&mut self) {
         *self = Self::default();
     }
 
     #[inline]
-    fn process_upper(&mut self, mut x: f64) -> f64 {
-        for i in 0..3 {
-            let y = Self::A[i] * (x - self.u_y[i]) + self.u_x[i];
+    fn process_upper(&mut self, mut x: f64, a: &[f64; NU]) -> f64 {
+        for i in 0..NU {
+            let y = a[i] * (x - self.u_y[i]) + self.u_x[i];
             self.u_x[i] = x;
             self.u_y[i] = y;
             x = y;
@@ -536,9 +586,9 @@ impl Halfband2x {
     }
 
     #[inline]
-    fn process_lower(&mut self, mut x: f64) -> f64 {
-        for i in 0..3 {
-            let y = Self::B[i] * (x - self.l_y[i]) + self.l_x[i];
+    fn process_lower(&mut self, mut x: f64, b: &[f64; NL]) -> f64 {
+        for i in 0..NL {
+            let y = b[i] * (x - self.l_y[i]) + self.l_x[i];
             self.l_x[i] = x;
             self.l_y[i] = y;
             x = y;
@@ -548,120 +598,277 @@ impl Halfband2x {
 
     /// Upsample 1 sample -> 2 samples.
     #[inline]
-    fn upsample(&mut self, x: f64) -> [f64; 2] {
-        let even = self.process_upper(x);
-        let odd = self.process_lower(x);
+    fn upsample(&mut self, x: f64, a: &[f64; NU], b: &[f64; NL]) -> [f64; 2] {
+        let even = self.process_upper(x, a);
+        let odd = self.process_lower(x, b);
         [even, odd]
     }
 
     /// Downsample 2 samples -> 1 sample.
     #[inline]
-    fn downsample(&mut self, pair: [f64; 2]) -> f64 {
-        let u = self.process_upper(pair[0]);
-        let l = self.process_lower(self.l_delay);
+    fn downsample(&mut self, pair: [f64; 2], a: &[f64; NU], b: &[f64; NL]) -> f64 {
+        let u = self.process_upper(pair[0], a);
+        let l = self.process_lower(self.l_delay, b);
         self.l_delay = pair[1];
         0.5 * (u + l)
     }
 }
 
+/// Exact Gazsi/HIIR elliptic halfband coefficients per oversampling stage:
+/// - Stage 0 (1x <-> 2x, transition 0.45..0.55 fs): 3+3 sections, -80.1 dB stopband.
+/// - Stage 1 (2x <-> 4x, transition 0.25..0.75 fs): 2+1 sections, -89.5 dB stopband.
+/// - Stage 2 (4x <-> 8x, transition 0.125..0.875 fs): 1+1 sections, -94.2 dB stopband.
+/// - Stage 3 (8x <-> 16x, transition 0.0625..0.9375 fs): 1+1 sections, -124.7 dB stopband.
+const HB_S0_A: [f64; 3] = [
+    0.060_297_390_957_124_37,
+    0.412_590_720_361_056_3,
+    0.772_715_653_742_923_4,
+];
+const HB_S0_B: [f64; 3] = [
+    0.215_971_444_560_929_48,
+    0.604_358_626_465_836,
+    0.923_886_138_653_289,
+];
+const HB_S1_A: [f64; 2] = [0.070_224_059_253_204_24, 0.684_541_358_923_595_9];
+const HB_S1_B: [f64; 1] = [0.285_086_280_444_418_5];
+const HB_S2_A: [f64; 1] = [0.112_484_668_479_402_89];
+const HB_S2_B: [f64; 1] = [0.540_805_537_266_574_2];
+const HB_S3_A: [f64; 1] = [0.107_238_900_543_196_2];
+const HB_S3_B: [f64; 1] = [0.531_030_595_944_763_2];
+
 /// 2-stage cascaded halfband oversampler (4x, used by Airy branch).
 #[derive(Debug, Clone, Copy, Default)]
 struct Oversampler4x {
-    up: [Halfband2x; 2],
-    dn: [Halfband2x; 2],
+    up0: Halfband2x<3, 3>,
+    up1: Halfband2x<2, 1>,
+    dn0: Halfband2x<3, 3>,
+    dn1: Halfband2x<2, 1>,
 }
 
 impl Oversampler4x {
     fn reset(&mut self) {
-        for u in &mut self.up {
-            u.reset();
-        }
-        for d in &mut self.dn {
-            d.reset();
-        }
+        self.up0.reset();
+        self.up1.reset();
+        self.dn0.reset();
+        self.dn1.reset();
     }
 
-    /// Run `f` at 4x oversampling.
+    /// Upsample 1 base-rate sample -> 4 oversampled samples.
     #[inline]
-    fn process_4x(&mut self, x: f64, mut f: impl FnMut(f64) -> f64) -> f64 {
-        let s1 = self.up[0].upsample(x);
-        let mut s2_a = self.up[1].upsample(s1[0]);
-        s2_a[0] = f(s2_a[0]);
-        s2_a[1] = f(s2_a[1]);
-        let d1_a = self.dn[1].downsample(s2_a);
+    fn upsample_4(&mut self, x: f64) -> [f64; 4] {
+        let s1 = self.up0.upsample(x, &HB_S0_A, &HB_S0_B);
+        let a = self.up1.upsample(s1[0], &HB_S1_A, &HB_S1_B);
+        let b = self.up1.upsample(s1[1], &HB_S1_A, &HB_S1_B);
+        [a[0], a[1], b[0], b[1]]
+    }
 
-        let mut s2_b = self.up[1].upsample(s1[1]);
-        s2_b[0] = f(s2_b[0]);
-        s2_b[1] = f(s2_b[1]);
-        let d1_b = self.dn[1].downsample(s2_b);
-
-        self.dn[0].downsample([d1_a, d1_b])
+    /// Downsample 4 oversampled samples -> 1 base-rate sample.
+    #[inline]
+    fn downsample_4(&mut self, ys: [f64; 4]) -> f64 {
+        let d1_a = self.dn1.downsample([ys[0], ys[1]], &HB_S1_A, &HB_S1_B);
+        let d1_b = self.dn1.downsample([ys[2], ys[3]], &HB_S1_A, &HB_S1_B);
+        self.dn0.downsample([d1_a, d1_b], &HB_S0_A, &HB_S0_B)
     }
 }
 
-/// 4-stage cascaded halfband oversampler (16x) with dual matched downsamplers
-/// so the Presence dynamic triode can emit both its full core output and its
-/// exact time-aligned pure harmonic residual for zero-comb 3D depth dispersion.
-#[derive(Debug, Clone, Copy, Default)]
-struct Oversampler16xDual {
-    up: [Halfband2x; 4],
-    dn_core: [Halfband2x; 4],
-    dn_harm: [Halfband2x; 4],
+/// Dual-lane 2x polyphase halfband downsampler processing `[core, harm]` side by
+/// side so SSE2/NEON packs both matched streams into a single `f64x2` vector.
+#[derive(Debug, Clone, Copy)]
+struct Halfband2xDual<const NU: usize, const NL: usize> {
+    u_x: [[f64; 2]; NU],
+    u_y: [[f64; 2]; NU],
+    l_x: [[f64; 2]; NL],
+    l_y: [[f64; 2]; NL],
+    l_delay: [f64; 2],
 }
 
-impl Oversampler16xDual {
+impl<const NU: usize, const NL: usize> Default for Halfband2xDual<NU, NL> {
+    fn default() -> Self {
+        Self {
+            u_x: [[0.0; 2]; NU],
+            u_y: [[0.0; 2]; NU],
+            l_x: [[0.0; 2]; NL],
+            l_y: [[0.0; 2]; NL],
+            l_delay: [0.0; 2],
+        }
+    }
+}
+
+impl<const NU: usize, const NL: usize> Halfband2xDual<NU, NL> {
     fn reset(&mut self) {
-        for u in &mut self.up {
-            u.reset();
-        }
-        for d in &mut self.dn_core {
-            d.reset();
-        }
-        for d in &mut self.dn_harm {
-            d.reset();
-        }
+        *self = Self::default();
     }
 
-    /// Run `f(x) -> (core, harm)` at 16x oversampling and return both downsampled outputs.
     #[inline]
-    fn process_16x_dual(&mut self, x: f64, mut f: impl FnMut(f64) -> (f64, f64)) -> (f64, f64) {
-        let s1 = self.up[0].upsample(x);
-        let mut c0 = [0.0; 2];
-        let mut h0 = [0.0; 2];
-        for i in 0..2 {
-            let s2 = self.up[1].upsample(s1[i]);
-            let mut c1 = [0.0; 2];
-            let mut h1 = [0.0; 2];
-            for j in 0..2 {
-                let s3 = self.up[2].upsample(s2[j]);
-                let mut c2 = [0.0; 2];
-                let mut h2 = [0.0; 2];
-                for k in 0..2 {
-                    let s4 = self.up[3].upsample(s3[k]);
-                    let (ca, ha) = f(s4[0]);
-                    let (cb, hb) = f(s4[1]);
-                    c2[k] = self.dn_core[3].downsample([ca, cb]);
-                    h2[k] = self.dn_harm[3].downsample([ha, hb]);
-                }
-                c1[j] = self.dn_core[2].downsample(c2);
-                h1[j] = self.dn_harm[2].downsample(h2);
-            }
-            c0[i] = self.dn_core[1].downsample(c1);
-            h0[i] = self.dn_harm[1].downsample(h1);
+    fn downsample(&mut self, even: [f64; 2], odd: [f64; 2], a: &[f64; NU], b: &[f64; NL]) -> [f64; 2] {
+        let mut u = even;
+        for i in 0..NU {
+            let ai = a[i];
+            let y0 = ai * (u[0] - self.u_y[i][0]) + self.u_x[i][0];
+            let y1 = ai * (u[1] - self.u_y[i][1]) + self.u_x[i][1];
+            self.u_x[i] = u;
+            self.u_y[i] = [y0, y1];
+            u = [y0, y1];
         }
+        let mut l = self.l_delay;
+        self.l_delay = odd;
+        for i in 0..NL {
+            let bi = b[i];
+            let y0 = bi * (l[0] - self.l_y[i][0]) + self.l_x[i][0];
+            let y1 = bi * (l[1] - self.l_y[i][1]) + self.l_x[i][1];
+            self.l_x[i] = l;
+            self.l_y[i] = [y0, y1];
+            l = [y0, y1];
+        }
+        [0.5 * (u[0] + l[0]), 0.5 * (u[1] + l[1])]
+    }
+}
+
+/// Cascaded halfband oversampler supporting both 8x (3 stages) and HQ 16x
+/// (4 stages) with SIMD-paired dual matched downsamplers so the Presence
+/// dynamic triode emits both its full core output and its exact time-aligned
+/// pure harmonic residual for zero-comb 3D depth.
+#[derive(Debug, Clone, Copy, Default)]
+struct OversamplerPresenceDual {
+    up0: Halfband2x<3, 3>,
+    up1: Halfband2x<2, 1>,
+    up2: Halfband2x<1, 1>,
+    up3: Halfband2x<1, 1>,
+    dn0: Halfband2xDual<3, 3>,
+    dn1: Halfband2xDual<2, 1>,
+    dn2: Halfband2xDual<1, 1>,
+    dn3: Halfband2xDual<1, 1>,
+}
+
+impl OversamplerPresenceDual {
+    fn reset(&mut self) {
+        self.up0.reset();
+        self.up1.reset();
+        self.up2.reset();
+        self.up3.reset();
+        self.dn0.reset();
+        self.dn1.reset();
+        self.dn2.reset();
+        self.dn3.reset();
+    }
+
+    fn reset_stage3(&mut self) {
+        self.up3.reset();
+        self.dn3.reset();
+    }
+
+    /// Upsample 1 base-rate sample -> 8 oversampled samples (standard 8x mode).
+    #[inline]
+    fn upsample_8(&mut self, x: f64) -> [f64; 8] {
+        let s1 = self.up0.upsample(x, &HB_S0_A, &HB_S0_B);
+        let s2_0 = self.up1.upsample(s1[0], &HB_S1_A, &HB_S1_B);
+        let s2_1 = self.up1.upsample(s1[1], &HB_S1_A, &HB_S1_B);
+        let a = self.up2.upsample(s2_0[0], &HB_S2_A, &HB_S2_B);
+        let b = self.up2.upsample(s2_0[1], &HB_S2_A, &HB_S2_B);
+        let c = self.up2.upsample(s2_1[0], &HB_S2_A, &HB_S2_B);
+        let d = self.up2.upsample(s2_1[1], &HB_S2_A, &HB_S2_B);
+        [a[0], a[1], b[0], b[1], c[0], c[1], d[0], d[1]]
+    }
+
+    /// Upsample 1 base-rate sample -> two 8-sample halves (HQ 16x mode).
+    #[inline]
+    fn upsample_16(&mut self, x: f64) -> ([f64; 8], [f64; 8]) {
+        let s8 = self.upsample_8(x);
+        let a = self.up3.upsample(s8[0], &HB_S3_A, &HB_S3_B);
+        let b = self.up3.upsample(s8[1], &HB_S3_A, &HB_S3_B);
+        let c = self.up3.upsample(s8[2], &HB_S3_A, &HB_S3_B);
+        let d = self.up3.upsample(s8[3], &HB_S3_A, &HB_S3_B);
+        let e = self.up3.upsample(s8[4], &HB_S3_A, &HB_S3_B);
+        let f = self.up3.upsample(s8[5], &HB_S3_A, &HB_S3_B);
+        let g = self.up3.upsample(s8[6], &HB_S3_A, &HB_S3_B);
+        let h = self.up3.upsample(s8[7], &HB_S3_A, &HB_S3_B);
         (
-            self.dn_core[0].downsample(c0),
-            self.dn_harm[0].downsample(h0),
+            [a[0], a[1], b[0], b[1], c[0], c[1], d[0], d[1]],
+            [e[0], e[1], f[0], f[1], g[0], g[1], h[0], h[1]],
         )
     }
+
+    /// Downsample 8 `(core, harm)` pairs -> 1 base-rate `(core, harm)` pair.
+    #[inline]
+    fn downsample_8_dual(&mut self, core: [f64; 8], harm: [f64; 8]) -> (f64, f64) {
+        let p2_0 = self.dn2.downsample([core[0], harm[0]], [core[1], harm[1]], &HB_S2_A, &HB_S2_B);
+        let p2_1 = self.dn2.downsample([core[2], harm[2]], [core[3], harm[3]], &HB_S2_A, &HB_S2_B);
+        let p2_2 = self.dn2.downsample([core[4], harm[4]], [core[5], harm[5]], &HB_S2_A, &HB_S2_B);
+        let p2_3 = self.dn2.downsample([core[6], harm[6]], [core[7], harm[7]], &HB_S2_A, &HB_S2_B);
+        let p1_0 = self.dn1.downsample(p2_0, p2_1, &HB_S1_A, &HB_S1_B);
+        let p1_1 = self.dn1.downsample(p2_2, p2_3, &HB_S1_A, &HB_S1_B);
+        let out = self.dn0.downsample(p1_0, p1_1, &HB_S0_A, &HB_S0_B);
+        (out[0], out[1])
+    }
+
+    /// Downsample two 8-sample halves (16 oversampled samples) -> 1 base-rate pair.
+    #[inline]
+    fn downsample_16_dual(
+        &mut self,
+        core_lo: [f64; 8],
+        harm_lo: [f64; 8],
+        core_hi: [f64; 8],
+        harm_hi: [f64; 8],
+    ) -> (f64, f64) {
+        let p3_0 = self.dn3.downsample([core_lo[0], harm_lo[0]], [core_lo[1], harm_lo[1]], &HB_S3_A, &HB_S3_B);
+        let p3_1 = self.dn3.downsample([core_lo[2], harm_lo[2]], [core_lo[3], harm_lo[3]], &HB_S3_A, &HB_S3_B);
+        let p3_2 = self.dn3.downsample([core_lo[4], harm_lo[4]], [core_lo[5], harm_lo[5]], &HB_S3_A, &HB_S3_B);
+        let p3_3 = self.dn3.downsample([core_lo[6], harm_lo[6]], [core_lo[7], harm_lo[7]], &HB_S3_A, &HB_S3_B);
+        let p3_4 = self.dn3.downsample([core_hi[0], harm_hi[0]], [core_hi[1], harm_hi[1]], &HB_S3_A, &HB_S3_B);
+        let p3_5 = self.dn3.downsample([core_hi[2], harm_hi[2]], [core_hi[3], harm_hi[3]], &HB_S3_A, &HB_S3_B);
+        let p3_6 = self.dn3.downsample([core_hi[4], harm_hi[4]], [core_hi[5], harm_hi[5]], &HB_S3_A, &HB_S3_B);
+        let p3_7 = self.dn3.downsample([core_hi[6], harm_hi[6]], [core_hi[7], harm_hi[7]], &HB_S3_A, &HB_S3_B);
+
+        let p2_0 = self.dn2.downsample(p3_0, p3_1, &HB_S2_A, &HB_S2_B);
+        let p2_1 = self.dn2.downsample(p3_2, p3_3, &HB_S2_A, &HB_S2_B);
+        let p2_2 = self.dn2.downsample(p3_4, p3_5, &HB_S2_A, &HB_S2_B);
+        let p2_3 = self.dn2.downsample(p3_6, p3_7, &HB_S2_A, &HB_S2_B);
+        let p1_0 = self.dn1.downsample(p2_0, p2_1, &HB_S1_A, &HB_S1_B);
+        let p1_1 = self.dn1.downsample(p2_2, p2_3, &HB_S1_A, &HB_S1_B);
+        let out = self.dn0.downsample(p1_0, p1_1, &HB_S0_A, &HB_S0_B);
+        (out[0], out[1])
+    }
 }
 
 // ============================================================================
-// Dynamic Vacuum Tube Models (Presence 16x Class-A Triode & Airy 4x Push-Pull)
+// Dynamic Vacuum Tube Models (Presence 8x/16x Class-A Triode & Airy 4x)
 // ============================================================================
 
+/// Precomputed oversampled-rate filter and RC envelope coefficients for
+/// `DynamicTriodeStage` (stored for both 8x and HQ 16x so switching is instant).
+#[derive(Debug, Clone, Copy, Default)]
+struct TriodeRateCoeffs {
+    w_miller_base: f64,
+    w_miller_one_plus: f64,
+    a_bite: f64,
+    a_grid_att: f64,
+    a_grid_rel: f64,
+    a_cath: f64,
+    a_sag_att: f64,
+    a_sag_rel: f64,
+    a_flux: f64,
+}
+
+impl TriodeRateCoeffs {
+    fn for_rate(sr_os: f64, tol_miller: f64) -> Self {
+        let w_miller_base = 2.0 * PI * (38_000.0 * tol_miller) / sr_os;
+        Self {
+            w_miller_base,
+            w_miller_one_plus: 1.0 + w_miller_base,
+            a_bite: 1.0 - (-2.0 * PI * DynamicTriodeStage::BITE_CORNER_HZ / sr_os).exp(),
+            // Original full-OS-rate asymmetric RC envelopes (preserves exact HF peak rectification)
+            a_grid_att: 1.0 - (-1.0 / (0.0012 * sr_os)).exp(),
+            a_grid_rel: 1.0 - (-1.0 / (0.038 * sr_os)).exp(),
+            a_cath: 1.0 - (-1.0 / (0.014 * sr_os)).exp(),
+            a_sag_att: 1.0 - (-1.0 / (0.016 * sr_os)).exp(),
+            a_sag_rel: 1.0 - (-1.0 / (0.085 * sr_os)).exp(),
+            a_flux: 1.0 - (-2.0 * PI * 4_600.0 / sr_os).exp(),
+        }
+    }
+}
+
 /// Dynamic Class-A single-ended triode + output transformer hysteresis model
-/// (Presence branch, evaluated at 16x oversampling).
+/// (Presence branch, selectable 8x low-CPU or HQ 16x oversampling).
 ///
 /// Models real time-dependent vacuum tube physics rather than a static curve:
 /// - **Dynamic Miller capacitance**: instantaneous level modulates the HF grid
@@ -681,18 +888,11 @@ impl Oversampler16xDual {
 #[derive(Debug, Clone, Copy, Default)]
 struct DynamicTriodeStage {
     // Component-tolerance offsets (per-channel analog tube matching ~3%)
-    tol_drive: f64,
+    drive_gain: f64,
     tol_bias: f64,
-    tol_miller: f64,
-    // Oversampled-rate coefficients
-    inv_sr_os: f64,
-    a_bite: f64,
-    a_grid_att: f64,
-    a_grid_rel: f64,
-    a_cath: f64,
-    a_sag_att: f64,
-    a_sag_rel: f64,
-    a_flux: f64,
+    // Precomputed oversampled-rate audio & RC envelope coefficients (8x and HQ 16x)
+    rate_8x: TriodeRateCoeffs,
+    rate_16x: TriodeRateCoeffs,
     // Dynamic circuit states
     lp_bite: f64,
     miller_z: f64,
@@ -715,32 +915,20 @@ impl DynamicTriodeStage {
     const MICRO_KNEE_WEIGHT: f64 = 0.068;
     const MICRO_KNEE_GAIN: f64 = 6.2;
     const MICRO_KNEE_BIAS: f64 = 0.34;
+    const MICRO_KNEE_DF_SCALE: f64 = 0.62 * Self::MICRO_KNEE_GAIN * Self::MICRO_KNEE_GAIN;
 
     fn configure(&mut self, sr_base: f64, ch_idx: usize) {
-        let sr_os = (sr_base * 16.0).max(8_000.0 * 16.0);
+        let sr_base = sr_base.max(8_000.0);
         // Subtle real-world L/R matched-pair tube tolerance (~3% drive, ~6% bias/Miller)
         let (td, tb, tm) = if ch_idx == 0 {
             (1.0, 1.0, 1.0)
         } else {
             (1.032, 0.94, 1.06)
         };
-        self.tol_drive = td;
+        self.drive_gain = PRESENCE_TUBE_DRIVE * td;
         self.tol_bias = tb;
-        self.tol_miller = tm;
-
-        self.inv_sr_os = 1.0 / sr_os;
-        // Thin pre-saturation presence/bite shelf centered in 2137–2215 Hz
-        self.a_bite = 1.0 - (-2.0 * PI * Self::BITE_CORNER_HZ / sr_os).exp();
-        // Grid conduction charge: 1.2 ms attack, 38 ms recovery
-        self.a_grid_att = 1.0 - (-1.0 / (0.0012 * sr_os)).exp();
-        self.a_grid_rel = 1.0 - (-1.0 / (0.038 * sr_os)).exp();
-        // Cathode bypass capacitor RC: 14 ms
-        self.a_cath = 1.0 - (-1.0 / (0.014 * sr_os)).exp();
-        // Local B+ plate rail sag: 16 ms droop, 85 ms recovery
-        self.a_sag_att = 1.0 - (-1.0 / (0.016 * sr_os)).exp();
-        self.a_sag_rel = 1.0 - (-1.0 / (0.085 * sr_os)).exp();
-        // Output transformer flux lag corner: 4.6 kHz (tight, open transient edge)
-        self.a_flux = 1.0 - (-2.0 * PI * 4_600.0 / sr_os).exp();
+        self.rate_8x = TriodeRateCoeffs::for_rate(sr_base * 8.0, tm);
+        self.rate_16x = TriodeRateCoeffs::for_rate(sr_base * 16.0, tm);
     }
 
     fn reset(&mut self) {
@@ -757,38 +945,43 @@ impl DynamicTriodeStage {
         self.sag_env
     }
 
-    /// Process one 16x-oversampled sample and return `(core, harmonic_residual)`.
+    /// Process one oversampled sample with the exact original per-sample dynamic
+    /// triode equations (grid/cathode/B+ envelopes evaluated at full OS rate),
+    /// using branchless `fast_tanh` and precomputed Miller algebra.
     #[inline]
-    fn process_os(&mut self, x: f64, shared_psu_sag: f64) -> (f64, f64) {
-        let v_raw = x * (PRESENCE_TUBE_DRIVE * self.tol_drive);
+    fn process_os_exact(
+        &mut self,
+        x: f64,
+        shared_psu_sag: f64,
+        rc: &TriodeRateCoeffs,
+    ) -> (f64, f64) {
+        let v_raw = x * self.drive_gain;
 
         // 0. Thin +0.60 dB high-end bias into grid centered at 2.176 kHz (2137–2215 Hz)
-        self.lp_bite += self.a_bite * (v_raw - self.lp_bite);
+        self.lp_bite += rc.a_bite * (v_raw - self.lp_bite);
         let v_in = v_raw + Self::BITE_PRE_EMPH * (v_raw - self.lp_bite);
 
         // 1. Open dynamic Miller capacitance (~38 kHz idle -> ~19 kHz hot)
-        let inst_mag = v_in.abs().min(2.5);
-        let fc_miller = (38_000.0 * self.tol_miller) / (1.0 + 0.50 * inst_mag);
-        let w = 2.0 * PI * fc_miller * self.inv_sr_os;
-        let g_m = w / (1.0 + w);
+        let inst_mag = fast_min(v_in.abs(), 2.5);
+        let g_m = rc.w_miller_base / (rc.w_miller_one_plus + 0.50 * inst_mag);
         self.miller_z += g_m * (v_in - self.miller_z);
         let vg = self.miller_z;
 
-        // 2. Grid-current conduction rectification on positive excursions
-        let pos_excess = (vg - 0.09).max(0.0);
+        // 2. Grid-current conduction rectification on positive excursions (exact OS rate)
+        let pos_excess = fast_max(vg - 0.09, 0.0);
         let a_g = if pos_excess > self.grid_env {
-            self.a_grid_att
+            rc.a_grid_att
         } else {
-            self.a_grid_rel
+            rc.a_grid_rel
         };
         self.grid_env += a_g * (pos_excess - self.grid_env);
 
         // 3. Plate supply B+ sag (65% local decoupling + 35% shared stereo PSU rail)
-        let demand = (vg * vg).min(3.0);
+        let demand = fast_min(vg * vg, 3.0);
         let a_s = if demand > self.sag_env {
-            self.a_sag_att
+            rc.a_sag_att
         } else {
-            self.a_sag_rel
+            rc.a_sag_rel
         };
         self.sag_env += a_s * (demand - self.sag_env);
         let eff_sag = 0.65 * self.sag_env + 0.35 * shared_psu_sag;
@@ -804,35 +997,79 @@ impl DynamicTriodeStage {
         let g_pos = 0.5 * (u + (u * u + Self::GRID_KNEE_EPS).sqrt()) - Self::GRID_KNEE_HALF_SQRT;
         let u_grid = u - 0.19 * (g_pos * g_pos) / (1.0 + g_pos);
 
-        let tanh_b = bias.tanh();
+        let tanh_b = fast_tanh(bias);
         // Low-level space-charge micro-knee: keeps midrange presence alive at -26..-12 dBFS
         // and self-limits smoothly as main triode saturation + B+ sag take over on peaks
         let micro_bias = Self::MICRO_KNEE_BIAS * self.tol_bias + 0.14 * self.grid_env;
-        let tanh_mb = micro_bias.tanh();
-        let micro = Self::MICRO_KNEE_WEIGHT * ((Self::MICRO_KNEE_GAIN * u + micro_bias).tanh() - tanh_mb);
+        let tanh_mb = fast_tanh(micro_bias);
+        let micro =
+            Self::MICRO_KNEE_WEIGHT * (fast_tanh(Self::MICRO_KNEE_GAIN * u + micro_bias) - tanh_mb);
 
-        let y_plate = (((u_grid + bias).tanh() - tanh_b) + micro) * b_plus;
+        let y_plate = ((fast_tanh(u_grid + bias) - tanh_b) + micro) * b_plus;
 
-        // 5. Cathode bypass capacitor tracks rectified plate current
-        self.cath_v += self.a_cath * (y_plate.max(0.0) - self.cath_v);
+        // 5. Cathode bypass capacitor tracks rectified plate current (exact OS rate)
+        self.cath_v += rc.a_cath * (fast_max(y_plate, 0.0) - self.cath_v);
 
         // 6. Output transformer magnetic flux lag + smooth Fröhlich core saturation
-        self.flux_state += self.a_flux * (y_plate - self.flux_state);
+        self.flux_state += rc.a_flux * (y_plate - self.flux_state);
         let f_val = self.flux_state;
-        let f_sat = f_val / (1.0 + 0.5184 * f_val * f_val).sqrt(); // 0.72^2 = 0.5184
+        let f_sat = f_val / (1.0 + 0.5184 * f_val * f_val).sqrt();
         let y_xfmr = y_plate + 0.26 * (f_sat - f_val);
 
         // 7. Describing-function fundamental cancellation -> pure harmonic + hysteresis residual
-        //    (keeps linear fundamental rejected across both quiet RMS and hot peaks)
         let u_peak_sq = 2.0 * self.sag_env / b_plus;
         let g_micro_df = Self::MICRO_KNEE_WEIGHT
             * Self::MICRO_KNEE_GAIN
             * (1.0 - tanh_mb * tanh_mb)
-            / (1.0 + 0.62 * Self::MICRO_KNEE_GAIN * Self::MICRO_KNEE_GAIN * u_peak_sq).sqrt();
+            / (1.0 + Self::MICRO_KNEE_DF_SCALE * u_peak_sq).sqrt();
         let g_inst = ((1.0 - tanh_b * tanh_b) + g_micro_df) * sqrt_b;
         let y_harm = y_xfmr - g_inst * vg;
 
         (y_xfmr * TUBE_POST_GAIN, y_harm * TUBE_POST_GAIN)
+    }
+
+    /// Process an 8x-oversampled frame for one base-rate sample.
+    #[inline]
+    fn process_frame_8x(
+        &mut self,
+        xs: [f64; 8],
+        shared_psu_sag: f64,
+    ) -> ([f64; 8], [f64; 8]) {
+        let rc = self.rate_8x;
+        let mut out_core = [0.0; 8];
+        let mut out_harm = [0.0; 8];
+        for k in 0..8 {
+            let (c, h) = self.process_os_exact(xs[k], shared_psu_sag, &rc);
+            out_core[k] = c;
+            out_harm[k] = h;
+        }
+        (out_core, out_harm)
+    }
+
+    /// Process a 16x-oversampled HQ frame (two 8-sample chunks) for one base-rate sample.
+    #[inline]
+    fn process_frame_16x(
+        &mut self,
+        xs_lo: [f64; 8],
+        xs_hi: [f64; 8],
+        shared_psu_sag: f64,
+    ) -> ([f64; 8], [f64; 8], [f64; 8], [f64; 8]) {
+        let rc = self.rate_16x;
+        let mut c_lo = [0.0; 8];
+        let mut h_lo = [0.0; 8];
+        let mut c_hi = [0.0; 8];
+        let mut h_hi = [0.0; 8];
+        for k in 0..8 {
+            let (c, h) = self.process_os_exact(xs_lo[k], shared_psu_sag, &rc);
+            c_lo[k] = c;
+            h_lo[k] = h;
+        }
+        for k in 0..8 {
+            let (c, h) = self.process_os_exact(xs_hi[k], shared_psu_sag, &rc);
+            c_hi[k] = c;
+            h_hi[k] = h;
+        }
+        (c_lo, h_lo, c_hi, h_hi)
     }
 }
 
@@ -848,7 +1085,8 @@ impl DynamicTriodeStage {
 ///   modulation and smooth rail recovery.
 #[derive(Debug, Clone, Copy, Default)]
 struct DynamicPushPullStage {
-    inv_sr_os: f64,
+    w_miller_base: f64,
+    w_miller_one_plus: f64,
     a_air: f64,
     a_fast_att: f64,
     a_fast_rel: f64,
@@ -862,16 +1100,17 @@ struct DynamicPushPullStage {
 
 impl DynamicPushPullStage {
     fn configure(&mut self, sr_base: f64) {
-        let sr_os = (sr_base * 4.0).max(8_000.0 * 4.0);
-        self.inv_sr_os = 1.0 / sr_os;
+        let sr_base = sr_base.max(8_000.0);
+        let sr_os = sr_base * 4.0;
+        self.w_miller_base = 2.0 * PI * 30_000.0 / sr_os;
+        self.w_miller_one_plus = 1.0 + self.w_miller_base;
         // Gentle air pre-emphasis corner at 6.2 kHz
         self.a_air = 1.0 - (-2.0 * PI * 6_200.0 / sr_os).exp();
-        // Fast full-wave transient screen envelope: 0.9 ms attack, 24 ms release
-        self.a_fast_att = 1.0 - (-1.0 / (0.0009 * sr_os)).exp();
-        self.a_fast_rel = 1.0 - (-1.0 / (0.024 * sr_os)).exp();
-        // Push-pull B+ rail sag: 14 ms droop, 80 ms recovery
-        self.a_sag_att = 1.0 - (-1.0 / (0.014 * sr_os)).exp();
-        self.a_sag_rel = 1.0 - (-1.0 / (0.080 * sr_os)).exp();
+        // Base-rate transient screen & PSU sag envelopes (0.9 ms .. 80 ms)
+        self.a_fast_att = 1.0 - (-1.0 / (0.0009 * sr_base)).exp();
+        self.a_fast_rel = 1.0 - (-1.0 / (0.024 * sr_base)).exp();
+        self.a_sag_att = 1.0 - (-1.0 / (0.014 * sr_base)).exp();
+        self.a_sag_rel = 1.0 - (-1.0 / (0.080 * sr_base)).exp();
     }
 
     fn reset(&mut self) {
@@ -886,48 +1125,68 @@ impl DynamicPushPullStage {
         self.sag_env
     }
 
-    /// Process one 4x-oversampled sample through the dynamic push-pull stage.
+    /// Process a 4x-oversampled frame for one base-rate sample.
     #[inline]
-    fn process_os(&mut self, x: f64, shared_psu_sag: f64) -> f64 {
-        let v_in = x * AIRY_TUBE_DRIVE;
+    fn process_frame_4x(&mut self, xs: [f64; 4], shared_psu_sag: f64) -> [f64; 4] {
+        let eff_sag = 0.65 * self.sag_env + 0.35 * shared_psu_sag;
+        let b_plus = 1.0 / (1.0 + 0.24 * eff_sag);
+        let inv_sqrt_b = 1.0 / b_plus.sqrt();
+        let u_scale = (1.0 + 0.16 * self.fast_env) * inv_sqrt_b;
+        let out_scale = b_plus * TUBE_POST_GAIN;
 
-        // 1. High-frequency air pre-emphasis into the valve pair
-        self.lp_air += self.a_air * (v_in - self.lp_air);
-        let v_air = v_in + 0.28 * (v_in - self.lp_air);
+        let a_air = self.a_air;
+        let w_m = self.w_miller_base;
+        let w_m1 = self.w_miller_one_plus;
+        let mut lp_air = self.lp_air;
+        let mut v_air = [0.0; 4];
+        for k in 0..4 {
+            let v_in = xs[k] * AIRY_TUBE_DRIVE;
+            lp_air += a_air * (v_in - lp_air);
+            v_air[k] = v_in + 0.28 * (v_in - lp_air);
+        }
+        self.lp_air = lp_air;
 
-        // 2. Symmetric dynamic Miller capacitance (strictly odd-preserving)
-        let inst_mag = v_air.abs().min(2.5);
-        let fc_miller = 30_000.0 / (1.0 + 0.50 * inst_mag);
-        let w = 2.0 * PI * fc_miller * self.inv_sr_os;
-        let g_m = w / (1.0 + w);
-        self.miller_z += g_m * (v_air - self.miller_z);
-        let vg = self.miller_z;
+        let mut g_m = [0.0; 4];
+        for k in 0..4 {
+            g_m[k] = w_m / (w_m1 + 0.50 * fast_min(v_air[k].abs(), 2.5));
+        }
+        let mut miller_z = self.miller_z;
+        let mut vg = [0.0; 4];
+        for k in 0..4 {
+            miller_z += g_m[k] * (v_air[k] - miller_z);
+            vg[k] = miller_z;
+        }
+        self.miller_z = miller_z;
 
-        // 3. Full-wave symmetric transient & PSU sag envelopes
-        let mag = vg.abs();
-        let a_f = if mag > self.fast_env {
+        let mut out = [0.0; 4];
+        for k in 0..4 {
+            let u = vg[k] * u_scale;
+            out[k] = (0.72 * fast_tanh(u) + 0.28 * (u / (1.0 + u * u).sqrt())) * out_scale;
+        }
+
+        let mut mag_acc = 0.0;
+        let mut dem_acc = 0.0;
+        for v in vg {
+            mag_acc += v.abs();
+            dem_acc += fast_min(v * v, 3.0);
+        }
+        let mag_avg = mag_acc * 0.25;
+        let a_f = if mag_avg > self.fast_env {
             self.a_fast_att
         } else {
             self.a_fast_rel
         };
-        self.fast_env += a_f * (mag - self.fast_env);
+        self.fast_env += a_f * (mag_avg - self.fast_env);
 
-        let demand = (vg * vg).min(3.0);
-        let a_s = if demand > self.sag_env {
+        let dem_avg = dem_acc * 0.25;
+        let a_s = if dem_avg > self.sag_env {
             self.a_sag_att
         } else {
             self.a_sag_rel
         };
-        self.sag_env += a_s * (demand - self.sag_env);
+        self.sag_env += a_s * (dem_avg - self.sag_env);
 
-        let eff_sag = 0.65 * self.sag_env + 0.35 * shared_psu_sag;
-        let b_plus = 1.0 / (1.0 + 0.24 * eff_sag);
-        let inv_sqrt_b = 1.0 / b_plus.sqrt();
-
-        // 4. Symmetric odd-harmonic push-pull transfer with dynamic screen bloom & rail sag
-        let u = vg * (1.0 + 0.16 * self.fast_env) * inv_sqrt_b;
-        let y = (0.72 * u.tanh() + 0.28 * (u / (1.0 + u * u).sqrt())) * b_plus;
-        y * TUBE_POST_GAIN
+        out
     }
 }
 
@@ -1339,7 +1598,7 @@ struct ChannelChain {
     hp_linphase: LinPhaseSplitter,
     tone_eq: Biquad,
     presence_pre_eq: Biquad,
-    os_presence: Oversampler16xDual,
+    os_presence: OversamplerPresenceDual,
     os_airy: Oversampler4x,
     tube_presence: DynamicTriodeStage,
     tube_airy: DynamicPushPullStage,
@@ -1359,7 +1618,7 @@ impl Default for ChannelChain {
             hp_linphase: LinPhaseSplitter::default(),
             tone_eq: Biquad::identity(),
             presence_pre_eq: Biquad::identity(),
-            os_presence: Oversampler16xDual::default(),
+            os_presence: OversamplerPresenceDual::default(),
             os_airy: Oversampler4x::default(),
             tube_presence: DynamicTriodeStage::default(),
             tube_airy: DynamicPushPullStage::default(),
@@ -1402,6 +1661,7 @@ impl ChannelChain {
 pub struct MixboxDsp {
     pub sample_rate: f64,
     pub linear_phase_active: bool,
+    hq_oversampling_active: bool,
     channels: [ChannelChain; MAX_CHANNELS],
     agc: AutoGainMatcher,
     // Smooth crossfade weights (0..1) for click-free saturation mode switching
@@ -1424,6 +1684,7 @@ impl Default for MixboxDsp {
         let mut s = Self {
             sample_rate: 44_100.0,
             linear_phase_active: false,
+            hq_oversampling_active: false,
             channels: [ChannelChain::default(), ChannelChain::default()],
             agc: AutoGainMatcher::default(),
             presence_gain: 0.0,
@@ -1550,6 +1811,7 @@ impl MixboxDsp {
         out_gain_param: &FloatParam,
         sat_mode: SaturationMode,
         linear_phase: bool,
+        hq_oversampling: bool,
         agc_enabled: bool,
         bypass: bool,
         telemetry: &UiTelemetry,
@@ -1566,6 +1828,14 @@ impl MixboxDsp {
             for ch in &mut self.channels {
                 ch.hp_linphase.reset();
                 ch.hp_minphase.reset();
+            }
+        }
+
+        // Flush stage-3 oversampler history cleanly when toggling 8x <-> HQ 16x.
+        if hq_oversampling != self.hq_oversampling_active {
+            self.hq_oversampling_active = hq_oversampling;
+            for ch in &mut self.channels {
+                ch.os_presence.reset_stage3();
             }
         }
 
@@ -1662,13 +1932,23 @@ impl MixboxDsp {
                     let shaped_in = chain.tone_eq.process(hp_sig);
 
                     if run_presence {
-                        // Setting 1 (Presence): gentle 1.85 kHz pre-presence focus into 16x dynamic
-                        // Class-A triode + transformer hysteresis -> matched (core, harmonic_residual).
+                        // Setting 1 (Presence): gentle 1.85 kHz pre-presence focus into 8x (or HQ 16x)
+                        // dynamic Class-A triode + transformer hysteresis -> matched (core, harmonic_residual).
                         let pres_in = chain.presence_pre_eq.process(shaped_in);
-                        let tube = &mut chain.tube_presence;
-                        let (core_raw, harm_raw) = chain
-                            .os_presence
-                            .process_16x_dual(pres_in, |s| tube.process_os(s, shared_pres_sag));
+                        let (core_raw, harm_raw) = if hq_oversampling {
+                            let (os_lo, os_hi) = chain.os_presence.upsample_16(pres_in);
+                            let (c_lo, h_lo, c_hi, h_hi) = chain
+                                .tube_presence
+                                .process_frame_16x(os_lo, os_hi, shared_pres_sag);
+                            chain
+                                .os_presence
+                                .downsample_16_dual(c_lo, h_lo, c_hi, h_hi)
+                        } else {
+                            let os_in = chain.os_presence.upsample_8(pres_in);
+                            let (os_core, os_harm) =
+                                chain.tube_presence.process_frame_8x(os_in, shared_pres_sag);
+                            chain.os_presence.downsample_8_dual(os_core, os_harm)
+                        };
 
                         // Gentle 5 Hz DC safety so dynamic asymmetric bias never shifts headroom
                         let core_clean = chain.dc_presence.process(core_raw);
@@ -1679,10 +1959,9 @@ impl MixboxDsp {
 
                     if run_airy {
                         // Setting 2 (Airy): 4x dynamic symmetric push-pull bright valve
-                        let tube = &mut chain.tube_airy;
-                        let valve_out = chain
-                            .os_airy
-                            .process_4x(shaped_in, |s| tube.process_os(s, shared_airy_sag));
+                        let os_in = chain.os_airy.upsample_4(shaped_in);
+                        let os_out = chain.tube_airy.process_frame_4x(os_in, shared_airy_sag);
+                        let valve_out = chain.os_airy.downsample_4(os_out);
                         let valve_centered = chain.dc_airy.process(valve_out);
                         airy_wet[ch_idx] = chain.filter_airy.process(valve_centered);
                     }

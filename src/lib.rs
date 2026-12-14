@@ -36,7 +36,7 @@ pub struct MixboxParams {
     )]
     pub high_eq_db: FloatParam,
 
-    /// 4-position saturation mode: Off (clean EQ), Presence (Dynamic Triode 3D 16x),
+    /// 4-position saturation mode: Off (clean EQ), Presence (Dynamic Triode 3D 8x / HQ 16x),
     /// Airy (Dynamic Push-Pull 4x), and Both (Presence + Airy in parallel).
     #[param(name = "Saturation", short_name = "Sat")]
     pub saturation: EnumParam<SaturationMode>,
@@ -45,6 +45,11 @@ pub struct MixboxParams {
     /// and Linear Phase (128-sample symmetric FIR with host PDC).
     #[param(name = "Linear Phase", short_name = "LinPh", default = false)]
     pub linear_phase: BoolParam,
+
+    /// Toggle Presence dynamic triode oversampling between 8x (low CPU) and HQ 16x
+    /// (extra HF openness on dynamic Miller capacitance & upper harmonic halo).
+    #[param(name = "HQ 16x", short_name = "HQ16x", default = false)]
+    pub hq_oversampling: BoolParam,
 
     /// Post-AGC Output Trim (`-6.0` to `+6.0 dB`, default `0.0 dB`).
     #[param(
@@ -157,6 +162,7 @@ impl PluginLogic for Mixbox {
             &params.out_trim_db,
             params.saturation.value(),
             params.linear_phase.value(),
+            params.hq_oversampling.value(),
             params.agc_enabled.value(),
             params.bypass.value(),
             &params.telemetry,
@@ -335,7 +341,7 @@ mod tests {
 
     #[test]
     fn tube_modes_exhibit_dynamic_memory_under_transient_bursts() {
-        // Verify that both Presence (16x) and Airy (4x) behave dynamically (bias shift & B+ sag
+        // Verify that both Presence (8x) and Airy (4x) behave dynamically (bias shift & B+ sag
         // evolution + post-burst recovery memory) rather than as static memoryless waveshapers.
         // Disable AGC so we observe pure tube dynamic response cleanly.
         let sr = 48_000.0;
@@ -362,7 +368,7 @@ mod tests {
             tone_magnitude(&buf[s..s + len], 0, harm_hz, sr)
         };
 
-        // 1. Presence (16x): H2 ratio blooms dynamically from onset transient (100 ms) to settled sustain (230 ms),
+        // 1. Presence (8x): H2 ratio blooms dynamically from onset transient (100 ms) to settled sustain (230 ms),
         //    and post-burst bias/sag memory retains elevated harmonic character immediately after release (282 ms)
         //    compared to quiet steady-state (70 ms).
         let pres = run_burst(1.0 / 3.0);
@@ -761,21 +767,68 @@ mod tests {
     }
 
     #[test]
+    fn presence_hq_16x_toggle_preserves_3d_depth_and_clean_switching() {
+        let sr = 48_000.0;
+        let run_hq = |hq_norm: f64| {
+            driver!(Plugin)
+                .sample_rate(sr)
+                .duration(Duration::from_millis(500))
+                .set_param(P::Saturation, 1.0 / 3.0) // Presence
+                .set_param(P::HqOversampling, hq_norm)
+                .set_param(P::AgcEnabled, 0.0)
+                .input(InputSource::Generator(Box::new(|frame, sample_rate| {
+                    0.45 * (TAU * 2000.0 * frame as f32 / sample_rate as f32).sin()
+                })))
+                .run()
+        };
+
+        let r8 = run_hq(0.0);
+        let r16 = run_hq(1.0);
+        assertions::assert_no_nans(&r16);
+
+        let n = r16.output[0].len();
+        let side16: Vec<f32> = (0..n)
+            .map(|i| 0.5 * (r16.output[0][i] - r16.output[1][i]))
+            .collect();
+        let skip = 12_000;
+        let fund_m = tone_magnitude(&r16.output[0], skip, 2000.0, sr);
+        let fund_s = tone_magnitude(&side16, skip, 2000.0, sr);
+        let h2_s = tone_magnitude(&side16, skip, 4000.0, sr);
+        let h2_8 = tone_magnitude(&r8.output[0], skip, 4000.0, sr);
+        let h2_16 = tone_magnitude(&r16.output[0], skip, 4000.0, sr);
+
+        let fund_side_db = 20.0 * (fund_s / fund_m).log10();
+        let h2_delta_db = 20.0 * (h2_16 / h2_8).log10();
+        assert!(
+            fund_side_db < -55.0,
+            "HQ 16x center fundamental leaked into Side ({fund_side_db:+.1} dB)"
+        );
+        assert!(h2_s > 1e-6, "HQ 16x Side 3D H2 halo missing ({h2_s:.3e})");
+        assert!(
+            h2_delta_db.abs() < 0.5,
+            "HQ 16x and 8x H2 diverged unexpectedly ({h2_delta_db:+.2} dB)"
+        );
+    }
+
+    #[test]
     fn audio_thread_is_strictly_allocation_free() {
         assert_no_audio_alloc(|| {
             driver!(Plugin)
                 .sample_rate(48_000.0)
                 .duration(Duration::from_millis(200))
                 .set_param(P::Saturation, 1.0 / 3.0)
+                .set_param(P::HqOversampling, 1.0)
                 .set_param(P::LinearPhase, 1.0)
                 .set_param(P::MidEqDb, 0.0)
                 .set_param(P::HighEqDb, 1.0)
                 .script(|s| {
                     s.wait_ms(40);
+                    s.set_param(P::HqOversampling, 0.0);
                     s.set_param(P::Saturation, 2.0 / 3.0);
                     s.wait_ms(40);
                     s.set_param(P::AgcEnabled, 0.0);
                     s.wait_ms(40);
+                    s.set_param(P::HqOversampling, 1.0);
                     s.set_param(P::Saturation, 1.0);
                     s.set_param(P::AgcEnabled, 1.0);
                     s.wait_ms(40);
