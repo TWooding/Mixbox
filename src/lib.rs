@@ -691,6 +691,52 @@ mod tests {
     }
 
     #[test]
+    fn linear_phase_bypass_is_exact_dry_delay_and_keeps_ring_warm() {
+        let len = 1024;
+        let mut buf_in = vec![vec![0.0f32; len]; 2];
+        for i in 0..len {
+            let s = 0.35 * (TAU * 1800.0 * i as f32 / 48_000.0).sin();
+            buf_in[0][i] = s;
+            buf_in[1][i] = -0.5 * s;
+        }
+
+        let result = driver!(Plugin)
+            .sample_rate(48_000.0)
+            .duration(Duration::from_millis(20))
+            .set_param(P::LinearPhase, 1.0)
+            .set_param(P::Bypass, 1.0)
+            .set_param(P::Saturation, 1.0)
+            .set_param(P::MidEqDb, 0.0)
+            .set_param(P::HighEqDb, 1.0)
+            .set_param(P::OutTrimDb, 1.0) // +6 dB trim must not apply in bypass
+            .input(InputSource::Buffer(buf_in.clone()))
+            .run();
+
+        assertions::assert_no_nans(&result);
+        assert_eq!(result.plugin.latency(), crate::dsp::LINPHASE_LATENCY as u32);
+
+        let n = result.output[0].len();
+        let delay = crate::dsp::LINPHASE_LATENCY;
+        for ch in 0..2 {
+            for (i, &sample) in result.output[ch].iter().enumerate().take(delay.min(n)) {
+                assert_eq!(sample, 0.0, "pre-delay sample {i} ch {ch} nonzero");
+            }
+            for (i, (&out_s, &in_s)) in result.output[ch][delay..n]
+                .iter()
+                .zip(buf_in[ch].iter())
+                .enumerate()
+            {
+                assert_eq!(
+                    out_s,
+                    in_s,
+                    "bypass sample {} ch {ch} altered",
+                    i + delay
+                );
+            }
+        }
+    }
+
+    #[test]
     fn out_trim_scales_post_agc_output_accurately() {
         // Out trim at +6.0 dB (norm 1.0) should double output amplitude relative to 0 dB trim.
         let run_trim = |trim_norm: f64| -> f64 {

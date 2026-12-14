@@ -412,10 +412,14 @@ pub fn design_linphase_hp6_kernel(fc: f64, sr: f64) -> [f64; LINPHASE_FIR_TAPS] 
     h
 }
 
+/// Double-buffered ring length so every FIR window `[start .. start + N]` is
+/// strictly contiguous in memory (zero wrap branches, full SIMD vectorization).
+const LINPHASE_RING_LEN: usize = LINPHASE_FIR_TAPS * 2;
+
 #[derive(Clone)]
 struct LinPhaseSplitter {
     kernel: [f64; LINPHASE_FIR_TAPS],
-    ring: [f64; LINPHASE_FIR_TAPS],
+    ring: [f64; LINPHASE_RING_LEN],
     write_pos: usize,
 }
 
@@ -423,7 +427,7 @@ impl Default for LinPhaseSplitter {
     fn default() -> Self {
         Self {
             kernel: [0.0; LINPHASE_FIR_TAPS],
-            ring: [0.0; LINPHASE_FIR_TAPS],
+            ring: [0.0; LINPHASE_RING_LEN],
             write_pos: 0,
         }
     }
@@ -439,45 +443,55 @@ impl LinPhaseSplitter {
         self.write_pos = 0;
     }
 
+    /// Push input sample `x` into the mirrored delay ring and return only the
+    /// time-aligned dry sample (delayed by `LINPHASE_LATENCY`), skipping FIR work.
+    #[inline]
+    fn push_dry_only(&mut self, x: f64) -> f64 {
+        let wp = self.write_pos;
+        self.ring[wp] = x;
+        self.ring[wp + LINPHASE_FIR_TAPS] = x;
+
+        let dry_aligned = self.ring[wp + LINPHASE_FIR_TAPS - LINPHASE_LATENCY];
+
+        self.write_pos = if wp + 1 == LINPHASE_FIR_TAPS { 0 } else { wp + 1 };
+        dry_aligned
+    }
+
     /// Push input sample `x` and return `(hp_linear_phase, dry_aligned)` both
     /// delayed by exactly `LINPHASE_LATENCY` samples.
     #[inline]
     fn process(&mut self, x: f64) -> (f64, f64) {
-        self.ring[self.write_pos] = x;
+        let wp = self.write_pos;
+        self.ring[wp] = x;
+        self.ring[wp + LINPHASE_FIR_TAPS] = x;
 
-        // Center tap for perfectly time-aligned dry signal.
-        let center_idx = if self.write_pos >= LINPHASE_LATENCY {
-            self.write_pos - LINPHASE_LATENCY
-        } else {
-            self.write_pos + LINPHASE_FIR_TAPS - LINPHASE_LATENCY
-        };
-        let dry_aligned = self.ring[center_idx];
+        // Contiguous window: oldest tap at `wp + 1`, newest tap at `wp + N`.
+        let window = &self.ring[wp + 1..wp + 1 + LINPHASE_FIR_TAPS];
+        let dry_aligned = window[LINPHASE_LATENCY];
+        let kern = &self.kernel;
 
-        // Symmetric FIR convolution exploiting h[n] == h[N - 1 - n] (halves muls).
-        let mut acc = self.kernel[LINPHASE_LATENCY] * dry_aligned;
-        let mut fwd = self.write_pos;
-        let mut bwd = self.write_pos + 1;
-        if bwd == LINPHASE_FIR_TAPS {
-            bwd = 0;
+        // Symmetric FIR convolution exploiting h[k] == h[N - 1 - k] over two
+        // contiguous slices (zero wrap branches, auto-vectorizes cleanly).
+        let lo = &window[..LINPHASE_LATENCY];
+        let hi = &window[LINPHASE_LATENCY + 1..];
+        // Four independent accumulators break the serial f64 FP-add dependency
+        // chain so LLVM schedules packed SSE2/AVX multiply-adds across 128 taps.
+        let mut a0 = kern[LINPHASE_LATENCY] * dry_aligned;
+        let mut a1 = 0.0;
+        let mut a2 = 0.0;
+        let mut a3 = 0.0;
+        let mut k = 0;
+        while k < LINPHASE_LATENCY {
+            let r = LINPHASE_LATENCY - 1 - k;
+            a0 += kern[k] * (lo[k] + hi[r]);
+            a1 += kern[k + 1] * (lo[k + 1] + hi[r - 1]);
+            a2 += kern[k + 2] * (lo[k + 2] + hi[r - 2]);
+            a3 += kern[k + 3] * (lo[k + 3] + hi[r - 3]);
+            k += 4;
         }
-        for k in 0..LINPHASE_LATENCY {
-            acc += self.kernel[k] * (self.ring[fwd] + self.ring[bwd]);
-            if fwd == 0 {
-                fwd = LINPHASE_FIR_TAPS - 1;
-            } else {
-                fwd -= 1;
-            }
-            bwd += 1;
-            if bwd == LINPHASE_FIR_TAPS {
-                bwd = 0;
-            }
-        }
+        let acc = (a0 + a1) + (a2 + a3);
 
-        self.write_pos += 1;
-        if self.write_pos == LINPHASE_FIR_TAPS {
-            self.write_pos = 0;
-        }
-
+        self.write_pos = if wp + 1 == LINPHASE_FIR_TAPS { 0 } else { wp + 1 };
         (acc, dry_aligned)
     }
 }
@@ -1573,8 +1587,7 @@ impl MixboxDsp {
                     let (inp, out) = buffer.io(ch);
                     let x = inp[i];
                     let y = if self.linear_phase_active {
-                        let (_, dry_delayed) = self.channels[ch].hp_linphase.process(f64::from(x));
-                        dry_delayed as f32
+                        self.channels[ch].hp_linphase.push_dry_only(f64::from(x)) as f32
                     } else {
                         x
                     };
@@ -1634,7 +1647,11 @@ impl MixboxDsp {
                 let chain = &mut self.channels[ch_idx];
 
                 let (hp_sig, dry) = if self.linear_phase_active {
-                    chain.hp_linphase.process(x)
+                    if run_presence || run_airy {
+                        chain.hp_linphase.process(x)
+                    } else {
+                        (0.0, chain.hp_linphase.push_dry_only(x))
+                    }
                 } else {
                     (chain.hp_minphase.process(x), x)
                 };
