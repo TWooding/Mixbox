@@ -36,8 +36,8 @@ pub struct MixboxParams {
     )]
     pub high_eq_db: FloatParam,
 
-    /// 4-position saturation mode: Off (clean EQ), Presence (Dynamic Triode 3D 8x / HQ 16x),
-    /// Airy (Dynamic Push-Pull 4x), and Both (Presence + Airy in parallel).
+    /// 4-position saturation mode: Off (clean EQ), Presence (Dynamic Triode 3D),
+    /// Airy (Dynamic Push-Pull), and Both (Presence + Airy in parallel), each at 8x / HQ 16x.
     #[param(name = "Saturation", short_name = "Sat")]
     pub saturation: EnumParam<SaturationMode>,
 
@@ -46,8 +46,8 @@ pub struct MixboxParams {
     #[param(name = "Linear Phase", short_name = "LinPh", default = false)]
     pub linear_phase: BoolParam,
 
-    /// Toggle Presence dynamic triode oversampling between 8x (low CPU) and HQ 16x
-    /// (extra HF openness on dynamic Miller capacitance & upper harmonic halo).
+    /// Toggle tube saturation oversampling (Presence & Airy) between 8x (low CPU)
+    /// and HQ 16x (extended HF openness on dynamic Miller capacitance & harmonics).
     #[param(name = "HQ 16x", short_name = "HQ16x", default = false)]
     pub hq_oversampling: BoolParam,
 
@@ -341,7 +341,7 @@ mod tests {
 
     #[test]
     fn tube_modes_exhibit_dynamic_memory_under_transient_bursts() {
-        // Verify that both Presence (8x) and Airy (4x) behave dynamically (bias shift & B+ sag
+        // Verify that both Presence and Airy (8x / HQ 16x) behave dynamically (bias shift & B+ sag
         // evolution + post-burst recovery memory) rather than as static memoryless waveshapers.
         // Disable AGC so we observe pure tube dynamic response cleanly.
         let sr = 48_000.0;
@@ -807,6 +807,43 @@ mod tests {
         assert!(
             h2_delta_db.abs() < 0.5,
             "HQ 16x and 8x H2 diverged unexpectedly ({h2_delta_db:+.2} dB)"
+        );
+    }
+
+    #[test]
+    fn airy_hq_16x_preserves_odd_symmetry_and_matches_8x_harmonics() {
+        let sr = 48_000.0;
+        let run_airy = |hq_norm: f64| {
+            driver!(Plugin)
+                .sample_rate(sr)
+                .duration(Duration::from_millis(500))
+                .set_param(P::Saturation, 2.0 / 3.0) // Airy
+                .set_param(P::HqOversampling, hq_norm)
+                .set_param(P::AgcEnabled, 0.0)
+                .input(InputSource::Generator(Box::new(|frame, sample_rate| {
+                    0.45 * (TAU * 2000.0 * frame as f32 / sample_rate as f32).sin()
+                })))
+                .run()
+        };
+
+        let r8 = run_airy(0.0);
+        let r16 = run_airy(1.0);
+        assertions::assert_no_nans(&r8);
+        assertions::assert_no_nans(&r16);
+
+        let skip = 12_000;
+        let h2_16 = tone_magnitude(&r16.output[0], skip, 4000.0, sr);
+        let h3_8 = tone_magnitude(&r8.output[0], skip, 6000.0, sr);
+        let h3_16 = tone_magnitude(&r16.output[0], skip, 6000.0, sr);
+        let h3_delta_db = 20.0 * (h3_16 / h3_8).log10();
+
+        assert!(
+            h3_16 > 1e-6 && h3_16 > h2_16 * 100.0,
+            "Airy HQ 16x should stay strictly odd-symmetric (H3={h3_16:.3e}, H2={h2_16:.3e})"
+        );
+        assert!(
+            h3_delta_db.abs() < 0.5,
+            "Airy HQ 16x and 8x H3 diverged unexpectedly ({h3_delta_db:+.2} dB)"
         );
     }
 

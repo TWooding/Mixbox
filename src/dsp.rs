@@ -13,7 +13,7 @@
 //!               • Presence (8x / HQ 16x): Class-A Triode + Self-Bias        │
 //!                 + Shared B+ Sag + Miller LP + Transformer Flux Hysteresis │
 //!                 + 3D Harmonic Depth Halo (Allpass + Micro-Space + M/S)    │
-//!               • Airy (4x): Symmetric Push-Pull Valve + Dynamic Screen     │
+//!               • Airy (8x / HQ 16x): Symmetric Push-Pull Valve + Screen    │
 //!                 Bias + Shared B+ Sag + Miller LP]                         │
 //!           → [Fruity Filter: 2-pole ZDF SVF LP+0.204*BP]                   │
 //!           → [Blend: -40.16 dB] ───────────────────────────────────────────┘
@@ -88,10 +88,10 @@ pub enum SaturationMode {
     /// Branch 1: Dynamic Class-A triode + 3D harmonic depth stage (8x / HQ 16x oversampled).
     #[name = "Presence"]
     Presence,
-    /// Branch 2: Dynamic symmetric push-pull bright valve stage (4x oversampled).
+    /// Branch 2: Dynamic symmetric push-pull bright valve stage (8x / HQ 16x oversampled).
     #[name = "Airy"]
     Airy,
-    /// Engage both dynamic Presence (8x / HQ 16x) and dynamic Airy (4x) branches in parallel.
+    /// Engage both dynamic Presence and dynamic Airy branches (8x / HQ 16x) in parallel.
     #[name = "Both"]
     Both,
 }
@@ -539,7 +539,7 @@ fn fast_tanh(x: f64) -> f64 {
 }
 
 // ============================================================================
-// Polyphase Halfband 2x Cascaded Oversampler (zero-allocation, 4x and 8x)
+// Polyphase Halfband 2x Cascaded Oversampler (zero-allocation, 8x / HQ 16x)
 // ============================================================================
 
 /// Const-generic polyphase 2x elliptic halfband IIR allpass cascade (HIIR-style).
@@ -636,38 +636,99 @@ const HB_S2_B: [f64; 1] = [0.540_805_537_266_574_2];
 const HB_S3_A: [f64; 1] = [0.107_238_900_543_196_2];
 const HB_S3_B: [f64; 1] = [0.531_030_595_944_763_2];
 
-/// 2-stage cascaded halfband oversampler (4x, used by Airy branch).
+/// Cascaded halfband oversampler supporting both 8x (3 stages) and HQ 16x
+/// (4 stages) for the single-output Airy symmetric push-pull valve branch.
 #[derive(Debug, Clone, Copy, Default)]
-struct Oversampler4x {
+struct OversamplerAiry {
     up0: Halfband2x<3, 3>,
     up1: Halfband2x<2, 1>,
+    up2: Halfband2x<1, 1>,
+    up3: Halfband2x<1, 1>,
     dn0: Halfband2x<3, 3>,
     dn1: Halfband2x<2, 1>,
+    dn2: Halfband2x<1, 1>,
+    dn3: Halfband2x<1, 1>,
 }
 
-impl Oversampler4x {
+impl OversamplerAiry {
     fn reset(&mut self) {
         self.up0.reset();
         self.up1.reset();
+        self.up2.reset();
+        self.up3.reset();
         self.dn0.reset();
         self.dn1.reset();
+        self.dn2.reset();
+        self.dn3.reset();
     }
 
-    /// Upsample 1 base-rate sample -> 4 oversampled samples.
+    fn reset_stage3(&mut self) {
+        self.up3.reset();
+        self.dn3.reset();
+    }
+
+    /// Upsample 1 base-rate sample -> 8 oversampled samples (standard 8x mode).
     #[inline]
-    fn upsample_4(&mut self, x: f64) -> [f64; 4] {
+    fn upsample_8(&mut self, x: f64) -> [f64; 8] {
         let s1 = self.up0.upsample(x, &HB_S0_A, &HB_S0_B);
-        let a = self.up1.upsample(s1[0], &HB_S1_A, &HB_S1_B);
-        let b = self.up1.upsample(s1[1], &HB_S1_A, &HB_S1_B);
-        [a[0], a[1], b[0], b[1]]
+        let s2_0 = self.up1.upsample(s1[0], &HB_S1_A, &HB_S1_B);
+        let s2_1 = self.up1.upsample(s1[1], &HB_S1_A, &HB_S1_B);
+        let a = self.up2.upsample(s2_0[0], &HB_S2_A, &HB_S2_B);
+        let b = self.up2.upsample(s2_0[1], &HB_S2_A, &HB_S2_B);
+        let c = self.up2.upsample(s2_1[0], &HB_S2_A, &HB_S2_B);
+        let d = self.up2.upsample(s2_1[1], &HB_S2_A, &HB_S2_B);
+        [a[0], a[1], b[0], b[1], c[0], c[1], d[0], d[1]]
     }
 
-    /// Downsample 4 oversampled samples -> 1 base-rate sample.
+    /// Upsample 1 base-rate sample -> two 8-sample halves (HQ 16x mode).
     #[inline]
-    fn downsample_4(&mut self, ys: [f64; 4]) -> f64 {
-        let d1_a = self.dn1.downsample([ys[0], ys[1]], &HB_S1_A, &HB_S1_B);
-        let d1_b = self.dn1.downsample([ys[2], ys[3]], &HB_S1_A, &HB_S1_B);
-        self.dn0.downsample([d1_a, d1_b], &HB_S0_A, &HB_S0_B)
+    fn upsample_16(&mut self, x: f64) -> ([f64; 8], [f64; 8]) {
+        let s8 = self.upsample_8(x);
+        let a = self.up3.upsample(s8[0], &HB_S3_A, &HB_S3_B);
+        let b = self.up3.upsample(s8[1], &HB_S3_A, &HB_S3_B);
+        let c = self.up3.upsample(s8[2], &HB_S3_A, &HB_S3_B);
+        let d = self.up3.upsample(s8[3], &HB_S3_A, &HB_S3_B);
+        let e = self.up3.upsample(s8[4], &HB_S3_A, &HB_S3_B);
+        let f = self.up3.upsample(s8[5], &HB_S3_A, &HB_S3_B);
+        let g = self.up3.upsample(s8[6], &HB_S3_A, &HB_S3_B);
+        let h = self.up3.upsample(s8[7], &HB_S3_A, &HB_S3_B);
+        (
+            [a[0], a[1], b[0], b[1], c[0], c[1], d[0], d[1]],
+            [e[0], e[1], f[0], f[1], g[0], g[1], h[0], h[1]],
+        )
+    }
+
+    /// Downsample 8 oversampled samples -> 1 base-rate sample.
+    #[inline]
+    fn downsample_8(&mut self, ys: [f64; 8]) -> f64 {
+        let p2_0 = self.dn2.downsample([ys[0], ys[1]], &HB_S2_A, &HB_S2_B);
+        let p2_1 = self.dn2.downsample([ys[2], ys[3]], &HB_S2_A, &HB_S2_B);
+        let p2_2 = self.dn2.downsample([ys[4], ys[5]], &HB_S2_A, &HB_S2_B);
+        let p2_3 = self.dn2.downsample([ys[6], ys[7]], &HB_S2_A, &HB_S2_B);
+        let p1_0 = self.dn1.downsample([p2_0, p2_1], &HB_S1_A, &HB_S1_B);
+        let p1_1 = self.dn1.downsample([p2_2, p2_3], &HB_S1_A, &HB_S1_B);
+        self.dn0.downsample([p1_0, p1_1], &HB_S0_A, &HB_S0_B)
+    }
+
+    /// Downsample two 8-sample halves (16 oversampled samples) -> 1 base-rate sample.
+    #[inline]
+    fn downsample_16(&mut self, lo: [f64; 8], hi: [f64; 8]) -> f64 {
+        let p3_0 = self.dn3.downsample([lo[0], lo[1]], &HB_S3_A, &HB_S3_B);
+        let p3_1 = self.dn3.downsample([lo[2], lo[3]], &HB_S3_A, &HB_S3_B);
+        let p3_2 = self.dn3.downsample([lo[4], lo[5]], &HB_S3_A, &HB_S3_B);
+        let p3_3 = self.dn3.downsample([lo[6], lo[7]], &HB_S3_A, &HB_S3_B);
+        let p3_4 = self.dn3.downsample([hi[0], hi[1]], &HB_S3_A, &HB_S3_B);
+        let p3_5 = self.dn3.downsample([hi[2], hi[3]], &HB_S3_A, &HB_S3_B);
+        let p3_6 = self.dn3.downsample([hi[4], hi[5]], &HB_S3_A, &HB_S3_B);
+        let p3_7 = self.dn3.downsample([hi[6], hi[7]], &HB_S3_A, &HB_S3_B);
+
+        let p2_0 = self.dn2.downsample([p3_0, p3_1], &HB_S2_A, &HB_S2_B);
+        let p2_1 = self.dn2.downsample([p3_2, p3_3], &HB_S2_A, &HB_S2_B);
+        let p2_2 = self.dn2.downsample([p3_4, p3_5], &HB_S2_A, &HB_S2_B);
+        let p2_3 = self.dn2.downsample([p3_6, p3_7], &HB_S2_A, &HB_S2_B);
+        let p1_0 = self.dn1.downsample([p2_0, p2_1], &HB_S1_A, &HB_S1_B);
+        let p1_1 = self.dn1.downsample([p2_2, p2_3], &HB_S1_A, &HB_S1_B);
+        self.dn0.downsample([p1_0, p1_1], &HB_S0_A, &HB_S0_B)
     }
 }
 
@@ -1073,7 +1134,29 @@ impl DynamicTriodeStage {
     }
 }
 
-/// Dynamic symmetric Class-AB push-pull bright valve model (Airy branch, 4x OS).
+/// Precomputed oversampled-rate audio filter poles for `DynamicPushPullStage`
+/// (stored for both 8x and HQ 16x so toggling HQ is instant and click-free).
+#[derive(Debug, Clone, Copy, Default)]
+struct PushPullRateCoeffs {
+    w_miller_base: f64,
+    w_miller_one_plus: f64,
+    a_air: f64,
+}
+
+impl PushPullRateCoeffs {
+    fn for_rate(sr_os: f64) -> Self {
+        let w_miller_base = 2.0 * PI * 30_000.0 / sr_os;
+        Self {
+            w_miller_base,
+            w_miller_one_plus: 1.0 + w_miller_base,
+            // Gentle air pre-emphasis corner at 6.2 kHz
+            a_air: 1.0 - (-2.0 * PI * 6_200.0 / sr_os).exp(),
+        }
+    }
+}
+
+/// Dynamic symmetric Class-AB push-pull bright valve model
+/// (Airy branch, selectable 8x low-CPU or HQ 16x oversampling).
 ///
 /// Strictly odd-symmetric (`f(-x) = -f(x)`) so Airy retains its clean, silky
 /// odd-harmonic bus sheen while responding dynamically like a real push-pull
@@ -1085,9 +1168,8 @@ impl DynamicTriodeStage {
 ///   modulation and smooth rail recovery.
 #[derive(Debug, Clone, Copy, Default)]
 struct DynamicPushPullStage {
-    w_miller_base: f64,
-    w_miller_one_plus: f64,
-    a_air: f64,
+    rate_8x: PushPullRateCoeffs,
+    rate_16x: PushPullRateCoeffs,
     a_fast_att: f64,
     a_fast_rel: f64,
     a_sag_att: f64,
@@ -1101,11 +1183,8 @@ struct DynamicPushPullStage {
 impl DynamicPushPullStage {
     fn configure(&mut self, sr_base: f64) {
         let sr_base = sr_base.max(8_000.0);
-        let sr_os = sr_base * 4.0;
-        self.w_miller_base = 2.0 * PI * 30_000.0 / sr_os;
-        self.w_miller_one_plus = 1.0 + self.w_miller_base;
-        // Gentle air pre-emphasis corner at 6.2 kHz
-        self.a_air = 1.0 - (-2.0 * PI * 6_200.0 / sr_os).exp();
+        self.rate_8x = PushPullRateCoeffs::for_rate(sr_base * 8.0);
+        self.rate_16x = PushPullRateCoeffs::for_rate(sr_base * 16.0);
         // Base-rate transient screen & PSU sag envelopes (0.9 ms .. 80 ms)
         self.a_fast_att = 1.0 - (-1.0 / (0.0009 * sr_base)).exp();
         self.a_fast_rel = 1.0 - (-1.0 / (0.024 * sr_base)).exp();
@@ -1125,41 +1204,41 @@ impl DynamicPushPullStage {
         self.sag_env
     }
 
-    /// Process a 4x-oversampled frame for one base-rate sample.
     #[inline]
-    fn process_frame_4x(&mut self, xs: [f64; 4], shared_psu_sag: f64) -> [f64; 4] {
-        let eff_sag = 0.65 * self.sag_env + 0.35 * shared_psu_sag;
-        let b_plus = 1.0 / (1.0 + 0.24 * eff_sag);
-        let inv_sqrt_b = 1.0 / b_plus.sqrt();
-        let u_scale = (1.0 + 0.16 * self.fast_env) * inv_sqrt_b;
-        let out_scale = b_plus * TUBE_POST_GAIN;
+    fn process_chunk_8(
+        &mut self,
+        xs: [f64; 8],
+        u_scale: f64,
+        out_scale: f64,
+        rc: PushPullRateCoeffs,
+    ) -> ([f64; 8], (f64, f64)) {
+        let a_air = rc.a_air;
+        let w_m = rc.w_miller_base;
+        let w_m1 = rc.w_miller_one_plus;
 
-        let a_air = self.a_air;
-        let w_m = self.w_miller_base;
-        let w_m1 = self.w_miller_one_plus;
         let mut lp_air = self.lp_air;
-        let mut v_air = [0.0; 4];
-        for k in 0..4 {
+        let mut v_air = [0.0; 8];
+        for k in 0..8 {
             let v_in = xs[k] * AIRY_TUBE_DRIVE;
             lp_air += a_air * (v_in - lp_air);
             v_air[k] = v_in + 0.28 * (v_in - lp_air);
         }
         self.lp_air = lp_air;
 
-        let mut g_m = [0.0; 4];
-        for k in 0..4 {
+        let mut g_m = [0.0; 8];
+        for k in 0..8 {
             g_m[k] = w_m / (w_m1 + 0.50 * fast_min(v_air[k].abs(), 2.5));
         }
         let mut miller_z = self.miller_z;
-        let mut vg = [0.0; 4];
-        for k in 0..4 {
+        let mut vg = [0.0; 8];
+        for k in 0..8 {
             miller_z += g_m[k] * (v_air[k] - miller_z);
             vg[k] = miller_z;
         }
         self.miller_z = miller_z;
 
-        let mut out = [0.0; 4];
-        for k in 0..4 {
+        let mut out = [0.0; 8];
+        for k in 0..8 {
             let u = vg[k] * u_scale;
             out[k] = (0.72 * fast_tanh(u) + 0.28 * (u / (1.0 + u * u).sqrt())) * out_scale;
         }
@@ -1170,7 +1249,11 @@ impl DynamicPushPullStage {
             mag_acc += v.abs();
             dem_acc += fast_min(v * v, 3.0);
         }
-        let mag_avg = mag_acc * 0.25;
+        (out, (mag_acc, dem_acc))
+    }
+
+    #[inline]
+    fn commit_envelopes(&mut self, mag_avg: f64, dem_avg: f64) {
         let a_f = if mag_avg > self.fast_env {
             self.a_fast_att
         } else {
@@ -1178,15 +1261,48 @@ impl DynamicPushPullStage {
         };
         self.fast_env += a_f * (mag_avg - self.fast_env);
 
-        let dem_avg = dem_acc * 0.25;
         let a_s = if dem_avg > self.sag_env {
             self.a_sag_att
         } else {
             self.a_sag_rel
         };
         self.sag_env += a_s * (dem_avg - self.sag_env);
+    }
 
+    /// Process an 8x-oversampled frame for one base-rate sample.
+    #[inline]
+    fn process_frame_8x(&mut self, xs: [f64; 8], shared_psu_sag: f64) -> [f64; 8] {
+        let eff_sag = 0.65 * self.sag_env + 0.35 * shared_psu_sag;
+        let b_plus = 1.0 / (1.0 + 0.24 * eff_sag);
+        let u_scale = (1.0 + 0.16 * self.fast_env) / b_plus.sqrt();
+        let out_scale = b_plus * TUBE_POST_GAIN;
+
+        let (out, (mag_acc, dem_acc)) =
+            self.process_chunk_8(xs, u_scale, out_scale, self.rate_8x);
+        const INV_8: f64 = 0.125;
+        self.commit_envelopes(mag_acc * INV_8, dem_acc * INV_8);
         out
+    }
+
+    /// Process a 16x-oversampled HQ frame (two 8-sample chunks) for one base-rate sample.
+    #[inline]
+    fn process_frame_16x(
+        &mut self,
+        xs_lo: [f64; 8],
+        xs_hi: [f64; 8],
+        shared_psu_sag: f64,
+    ) -> ([f64; 8], [f64; 8]) {
+        let eff_sag = 0.65 * self.sag_env + 0.35 * shared_psu_sag;
+        let b_plus = 1.0 / (1.0 + 0.24 * eff_sag);
+        let u_scale = (1.0 + 0.16 * self.fast_env) / b_plus.sqrt();
+        let out_scale = b_plus * TUBE_POST_GAIN;
+        let rc = self.rate_16x;
+
+        let (lo, (m0, d0)) = self.process_chunk_8(xs_lo, u_scale, out_scale, rc);
+        let (hi, (m1, d1)) = self.process_chunk_8(xs_hi, u_scale, out_scale, rc);
+        const INV_16: f64 = 0.0625;
+        self.commit_envelopes((m0 + m1) * INV_16, (d0 + d1) * INV_16);
+        (lo, hi)
     }
 }
 
@@ -1599,7 +1715,7 @@ struct ChannelChain {
     tone_eq: Biquad,
     presence_pre_eq: Biquad,
     os_presence: OversamplerPresenceDual,
-    os_airy: Oversampler4x,
+    os_airy: OversamplerAiry,
     tube_presence: DynamicTriodeStage,
     tube_airy: DynamicPushPullStage,
     dc_presence: DcBlocker,
@@ -1619,7 +1735,7 @@ impl Default for ChannelChain {
             tone_eq: Biquad::identity(),
             presence_pre_eq: Biquad::identity(),
             os_presence: OversamplerPresenceDual::default(),
-            os_airy: Oversampler4x::default(),
+            os_airy: OversamplerAiry::default(),
             tube_presence: DynamicTriodeStage::default(),
             tube_airy: DynamicPushPullStage::default(),
             dc_presence: DcBlocker::default(),
@@ -1836,6 +1952,7 @@ impl MixboxDsp {
             self.hq_oversampling_active = hq_oversampling;
             for ch in &mut self.channels {
                 ch.os_presence.reset_stage3();
+                ch.os_airy.reset_stage3();
             }
         }
 
@@ -1958,10 +2075,17 @@ impl MixboxDsp {
                     }
 
                     if run_airy {
-                        // Setting 2 (Airy): 4x dynamic symmetric push-pull bright valve
-                        let os_in = chain.os_airy.upsample_4(shaped_in);
-                        let os_out = chain.tube_airy.process_frame_4x(os_in, shared_airy_sag);
-                        let valve_out = chain.os_airy.downsample_4(os_out);
+                        // Setting 2 (Airy): 8x (or HQ 16x) dynamic symmetric push-pull bright valve
+                        let valve_out = if hq_oversampling {
+                            let (os_lo, os_hi) = chain.os_airy.upsample_16(shaped_in);
+                            let (out_lo, out_hi) =
+                                chain.tube_airy.process_frame_16x(os_lo, os_hi, shared_airy_sag);
+                            chain.os_airy.downsample_16(out_lo, out_hi)
+                        } else {
+                            let os_in = chain.os_airy.upsample_8(shaped_in);
+                            let os_out = chain.tube_airy.process_frame_8x(os_in, shared_airy_sag);
+                            chain.os_airy.downsample_8(os_out)
+                        };
                         let valve_centered = chain.dc_airy.process(valve_out);
                         airy_wet[ch_idx] = chain.filter_airy.process(valve_centered);
                     }
