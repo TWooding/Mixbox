@@ -214,7 +214,7 @@ impl EditorUi<MixboxParams> for MixboxUi {
             ui,
             state,
             P::Saturation,
-            p(716.0, 122.0),
+            p(716.0, 108.0),
             22.0 * s,
             s,
             sat_idx,
@@ -222,6 +222,10 @@ impl EditorUi<MixboxParams> for MixboxUi {
             "TUBE SAT",
             "Saturation (Drag, Click, or Scroll · Double-click for Off): Off · 1 Presence · 2 Airy · 3 Both",
         );
+
+        // Compact HQ 16x / 8x oversampling push-button tucked cleanly beneath TUBE SAT
+        let pres_active = matches!(sat_mode, SaturationMode::Presence | SaturationMode::Both);
+        draw_hq_oversample_button(ui, r(682.0, 196.0, 68.0, 20.0), s, state, power_on && pres_active);
 
         // 7. Right Output Trim Knob (-6.0 to +6.0 dB) + recessed stereo peak LED bar
         let trim_norm = state.get_param(P::OutTrimDb);
@@ -1162,14 +1166,14 @@ impl MixboxUi {
         }
 
         painter.text(
-            egui::pos2(center.x, center.y + radius + 46.0 * s),
+            egui::pos2(center.x, center.y + radius + 39.0 * s),
             egui::Align2::CENTER_CENTER,
             title,
             egui::FontId::proportional(10.0 * s),
             SILK_WHITE,
         );
         painter.text(
-            egui::pos2(center.x, center.y + radius + 61.0 * s),
+            egui::pos2(center.x, center.y + radius + 52.0 * s),
             egui::Align2::CENTER_CENTER,
             match active_idx {
                 0 => "CLEAN",
@@ -1177,7 +1181,7 @@ impl MixboxUi {
                 2 => "AIRY",
                 _ => "PRES + AIRY",
             },
-            egui::FontId::monospace(9.2 * s),
+            egui::FontId::monospace(9.0 * s),
             if active_idx == 0 {
                 SILK_DIM
             } else {
@@ -1185,6 +1189,119 @@ impl MixboxUi {
             },
         );
     }
+}
+
+/// Compact anodized push-button toggling Presence oversampling between `8x` and `HQ 16x`.
+fn draw_hq_oversample_button(
+    ui: &mut egui::Ui,
+    btn_rect: egui::Rect,
+    s: f32,
+    state: &PluginContext<MixboxParams>,
+    branch_active: bool,
+) {
+    let hq_on = state.get_param(P::HqOversampling) >= 0.5;
+    let resp = ui
+        .interact(
+            btn_rect,
+            ui.make_persistent_id("btn_hq_oversample"),
+            egui::Sense::click(),
+        )
+        .on_hover_text(
+            "Presence Oversampling: 8x (Low CPU) · HQ 16x (Extended HF Openness) · Click to toggle",
+        );
+
+    let next_on = if resp.clicked() {
+        let toggled = !hq_on;
+        state.automate(P::HqOversampling, if toggled { 1.0 } else { 0.0 });
+        toggled
+    } else {
+        hq_on
+    };
+
+    let painter = ui.painter();
+    let lit = branch_active && next_on;
+
+    painter.rect_filled(
+        btn_rect.expand(1.1 * s),
+        3.5 * s,
+        egui::Color32::from_rgb(7, 7, 9),
+    );
+    let cap_bg = if resp.hovered() {
+        if next_on {
+            egui::Color32::from_rgb(36, 36, 40)
+        } else {
+            egui::Color32::from_rgb(42, 42, 48)
+        }
+    } else if next_on {
+        egui::Color32::from_rgb(27, 27, 31)
+    } else {
+        egui::Color32::from_rgb(33, 33, 38)
+    };
+    painter.rect_filled(btn_rect, 2.8 * s, cap_bg);
+
+    let rim_col = if resp.hovered() {
+        ENGRAVED_GOLD.linear_multiply(0.65)
+    } else if lit {
+        egui::Color32::from_rgb(92, 84, 66)
+    } else {
+        egui::Color32::from_rgb(54, 56, 62)
+    };
+    painter.rect_stroke(
+        btn_rect,
+        2.8 * s,
+        egui::Stroke::new(0.95 * s, rim_col),
+        egui::StrokeKind::Inside,
+    );
+    if !next_on {
+        painter.line_segment(
+            [
+                egui::pos2(btn_rect.left() + 3.0 * s, btn_rect.top() + 1.4 * s),
+                egui::pos2(btn_rect.right() - 3.0 * s, btn_rect.top() + 1.4 * s),
+            ],
+            egui::Stroke::new(0.75 * s, egui::Color32::from_rgb(72, 74, 82)),
+        );
+    }
+
+    let led_pos = egui::pos2(btn_rect.left() + 10.5 * s, btn_rect.center().y);
+    if lit {
+        painter.circle_filled(
+            led_pos,
+            5.8 * s,
+            egui::Color32::from_rgba_unmultiplied(255, 175, 55, 65),
+        );
+    }
+    painter.circle_filled(led_pos, 2.9 * s, CHROME_NUT_EDGE);
+    if lit {
+        painter.circle_filled(led_pos, 2.1 * s, LED_AMBER_ON);
+        painter.circle_filled(
+            led_pos - egui::vec2(0.5 * s, 0.5 * s),
+            0.8 * s,
+            egui::Color32::WHITE,
+        );
+    } else if next_on {
+        // Dim amber when HQ 16x is armed while Presence is currently unselected
+        painter.circle_filled(
+            led_pos,
+            2.1 * s,
+            egui::Color32::from_rgb(108, 82, 38),
+        );
+    } else {
+        painter.circle_filled(led_pos, 2.1 * s, egui::Color32::from_rgb(50, 53, 60));
+    }
+
+    painter.text(
+        egui::pos2(btn_rect.center().x + 5.5 * s, btn_rect.center().y),
+        egui::Align2::CENTER_CENTER,
+        if next_on { "HQ 16x" } else { "OS  8x" },
+        egui::FontId::monospace(8.2 * s),
+        if lit {
+            SILK_WHITE
+        } else if next_on {
+            ENGRAVED_GOLD
+        } else {
+            SILK_DIM
+        },
+    );
 }
 
 /// Compact vertical stereo LED peak column (8 LEDs per channel) recessed into the right faceplate.
