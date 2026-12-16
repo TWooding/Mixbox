@@ -41,6 +41,19 @@ pub struct MixboxParams {
     #[param(name = "Saturation", short_name = "Sat")]
     pub saturation: EnumParam<SaturationMode>,
 
+    /// Saturation blend amount (`0%` to `100%`, default `100%` matching calibrated full saturation).
+    #[param(
+        name = "Saturation Amount",
+        short_name = "SatAmt",
+        range = "linear(0.0, 100.0)",
+        default = 100.0,
+        unit = "%",
+        smooth = "exp(15)",
+        format = "format_percent",
+        parse = "parse_percent"
+    )]
+    pub saturation_amount: FloatParam,
+
     /// Switch the 1185.8 Hz 6 dB/oct Frequency Splitter between Minimum Phase (0 latency)
     /// and Linear Phase (128-sample symmetric FIR with host PDC).
     #[param(name = "Linear Phase", short_name = "LinPh", default = false)]
@@ -108,6 +121,14 @@ impl MixboxParams {
         let cleaned = text.trim().trim_end_matches("dB").trim_end_matches("db").trim();
         cleaned.parse::<f64>().ok()
     }
+
+    fn format_percent(&self, value: f64) -> String {
+        format!("{:.0}%", value.round())
+    }
+
+    fn parse_percent(&self, text: &str) -> Option<f64> {
+        text.trim().trim_end_matches('%').trim().parse::<f64>().ok()
+    }
 }
 
 pub use MixboxParamsParamId as P;
@@ -159,6 +180,7 @@ impl PluginLogic for Mixbox {
             buffer,
             &params.mid_eq_db,
             &params.high_eq_db,
+            &params.saturation_amount,
             &params.out_trim_db,
             params.saturation.value(),
             params.linear_phase.value(),
@@ -284,6 +306,57 @@ mod tests {
         assert!(
             (delta_high - 1.0).abs() < 0.15,
             "expected ~+1.0 dB shelf at 10 kHz, got {delta_high:+.3} dB"
+        );
+    }
+
+    #[test]
+    fn saturation_amount_scales_harmonics_from_clean_0_to_full_100() {
+        let sr = 48_000.0;
+        let measure = |sat_norm: f64, amt_norm: f64| -> (f64, f64) {
+            let result = driver!(Plugin)
+                .sample_rate(sr)
+                .duration(Duration::from_millis(600))
+                .set_param(P::Saturation, sat_norm)
+                .set_param(P::SaturationAmount, amt_norm)
+                .set_param(P::AgcEnabled, 0.0)
+                .input(InputSource::Generator(Box::new(|frame, sample_rate| {
+                    0.45 * (TAU * 2000.0 * frame as f32 / sample_rate as f32).sin()
+                })))
+                .run();
+            assertions::assert_no_nans(&result);
+            let window = &result.output[0][16_008..16_008 + 11_520];
+            let h1 = tone_magnitude(window, 0, 2000.0, sr);
+            let h2 = tone_magnitude(window, 0, 4000.0, sr);
+            let h3 = tone_magnitude(window, 0, 6000.0, sr);
+            (h2 / h1.max(1e-12), h3 / h1.max(1e-12))
+        };
+
+        // Presence: 0% is clean, 50% is half of 100%, and 100% is default
+        let (pres_0_h2, pres_0_h3) = measure(1.0 / 3.0, 0.0);
+        let (pres_50_h2, _) = measure(1.0 / 3.0, 0.5);
+        let (pres_100_h2, _) = measure(1.0 / 3.0, 1.0);
+        assert!(
+            pres_0_h2 < 1e-5 && pres_0_h3 < 1e-5,
+            "Presence at 0% amount must be clean: h2={pres_0_h2:.8}, h3={pres_0_h3:.8}"
+        );
+        let pres_ratio = pres_50_h2 / pres_100_h2.max(1e-12);
+        assert!(
+            (pres_ratio - 0.5).abs() < 0.03,
+            "Presence at 50% should be ~0.5x of 100% H2, got {pres_ratio:.4}"
+        );
+
+        // Airy: 0% is clean, 50% is half of 100%
+        let (airy_0_h2, airy_0_h3) = measure(2.0 / 3.0, 0.0);
+        let (_, airy_50_h3) = measure(2.0 / 3.0, 0.5);
+        let (_, airy_100_h3) = measure(2.0 / 3.0, 1.0);
+        assert!(
+            airy_0_h2 < 1e-5 && airy_0_h3 < 1e-5,
+            "Airy at 0% amount must be clean: h2={airy_0_h2:.8}, h3={airy_0_h3:.8}"
+        );
+        let airy_ratio = airy_50_h3 / airy_100_h3.max(1e-12);
+        assert!(
+            (airy_ratio - 0.5).abs() < 0.03,
+            "Airy at 50% should be ~0.5x of 100% H3, got {airy_ratio:.4}"
         );
     }
 
@@ -861,10 +934,13 @@ mod tests {
                 .script(|s| {
                     s.wait_ms(40);
                     s.set_param(P::HqOversampling, 0.0);
+                    s.set_param(P::SaturationAmount, 0.5);
                     s.set_param(P::Saturation, 2.0 / 3.0);
                     s.wait_ms(40);
+                    s.set_param(P::SaturationAmount, 0.0);
                     s.set_param(P::AgcEnabled, 0.0);
                     s.wait_ms(40);
+                    s.set_param(P::SaturationAmount, 1.0);
                     s.set_param(P::HqOversampling, 1.0);
                     s.set_param(P::Saturation, 1.0);
                     s.set_param(P::AgcEnabled, 1.0);

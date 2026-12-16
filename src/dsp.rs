@@ -1924,6 +1924,7 @@ impl MixboxDsp {
         buffer: &mut AudioBuffer,
         mid_eq_param: &FloatParam,
         high_eq_param: &FloatParam,
+        sat_amount_param: &FloatParam,
         out_gain_param: &FloatParam,
         sat_mode: SaturationMode,
         linear_phase: bool,
@@ -1969,6 +1970,7 @@ impl MixboxDsp {
             for i in 0..num_samples {
                 let _ = mid_eq_param.read();
                 let _ = high_eq_param.read();
+                let _ = sat_amount_param.read();
                 let _ = out_gain_param.read();
                 for ch in 0..num_ch {
                     let (inp, out) = buffer.io(ch);
@@ -1992,6 +1994,7 @@ impl MixboxDsp {
         for i in 0..num_samples {
             let mid_db = f64::from(mid_eq_param.read());
             let high_db = f64::from(high_eq_param.read());
+            let sat_amount = (f64::from(sat_amount_param.read()) * 0.01).clamp(0.0, 1.0);
             let out_trim_db = f64::from(out_gain_param.read());
             if (out_trim_db - self.last_trim_db).abs() > 1e-6 {
                 self.last_trim_db = out_trim_db;
@@ -2003,8 +2006,10 @@ impl MixboxDsp {
 
             self.presence_gain += mode_alpha * (target_presence - self.presence_gain);
             self.airy_gain += mode_alpha * (target_airy - self.airy_gain);
-            let run_presence = self.presence_gain > 1e-6;
-            let run_airy = self.airy_gain > 1e-6;
+            let eff_presence_gain = self.presence_gain * sat_amount;
+            let eff_airy_gain = self.airy_gain * sat_amount;
+            let run_presence = eff_presence_gain > 1e-6;
+            let run_airy = eff_airy_gain > 1e-6;
 
             // Shared stereo B+ power-supply rail sag snapshots (natural hardware PSU coupling)
             let shared_pres_sag = if num_ch == 2 {
@@ -2115,8 +2120,8 @@ impl MixboxDsp {
             }
 
             // 3. Dry + Wet sum -> Final 2-Band EQ (2428 Hz Peak cut, 5143 Hz High Shelf boost)
-            let pres_scale = WET_BLEND_GAIN * self.presence_gain;
-            let airy_scale = WET_BLEND_GAIN * self.airy_gain;
+            let pres_scale = WET_BLEND_GAIN * eff_presence_gain;
+            let airy_scale = WET_BLEND_GAIN * eff_airy_gain;
             let mut eq_frame = [0.0f64; MAX_CHANNELS];
 
             for ch_idx in 0..num_ch {
