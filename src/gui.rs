@@ -9,6 +9,7 @@
 //! - Center engraved nameplate ("Mixbox" / "BUS CONDITIONER" / "2-BAND EQ" + live AGC dB readout)
 //! - Right large cream pointer knob (`5.14 kHz` high shelf, `0` to `+1.0 dB`, 11 graduated ticks)
 //! - 4-position draggable detented rotary selector switch (`OFF` / `1` / `2` / `3`)
+//! - Precision saturation blend knob (`SAT AMT`, `0%` to `100%`, default `100%`)
 //! - Right precision trim knob (`OUT TRIM`, `-6` to `+6 dB`) + recessed stereo LED meter
 
 use std::f32::consts::{FRAC_PI_2, PI};
@@ -106,7 +107,7 @@ impl EditorUi<MixboxParams> for MixboxUi {
         let power_on = !is_bypassed;
         let power_clicked = draw_chrome_toggle(
             ui,
-            p(144.0, 120.0),
+            p(136.0, 120.0),
             s,
             "toggle_power",
             power_on,
@@ -122,7 +123,7 @@ impl EditorUi<MixboxParams> for MixboxUi {
         let lin_phase = state.get_param(P::LinearPhase) >= 0.5;
         let lin_clicked = draw_chrome_toggle(
             ui,
-            p(212.0, 120.0),
+            p(196.0, 120.0),
             s,
             "toggle_linphase",
             lin_phase,
@@ -139,21 +140,21 @@ impl EditorUi<MixboxParams> for MixboxUi {
         {
             let painter = ui.painter();
             painter.text(
-                p(144.0, 194.0),
+                p(136.0, 194.0),
                 egui::Align2::CENTER_CENTER,
                 "ACTIVE",
                 egui::FontId::proportional(9.0 * s),
                 SILK_DIM,
             );
             painter.text(
-                p(212.0, 194.0),
+                p(196.0, 194.0),
                 egui::Align2::CENTER_CENTER,
                 "PHASE",
                 egui::FontId::proportional(9.0 * s),
                 SILK_DIM,
             );
-            draw_section_divider(painter, p(252.0, 32.0), p(252.0, 208.0), s);
-            draw_section_divider(painter, p(664.0, 32.0), p(664.0, 208.0), s);
+            draw_section_divider(painter, p(228.0, 32.0), p(228.0, 208.0), s);
+            draw_section_divider(painter, p(604.0, 32.0), p(604.0, 208.0), s);
         }
 
         // 3. Left Large Cream Pointer Knob: 2.42 kHz Cut (0.0 to -1.0 dB)
@@ -165,7 +166,7 @@ impl EditorUi<MixboxParams> for MixboxUi {
             ui,
             state,
             P::MidEqDb,
-            p(332.0, 120.0),
+            p(296.0, 120.0),
             37.0 * s,
             s,
             mid_cut_visual,
@@ -181,6 +182,7 @@ impl EditorUi<MixboxParams> for MixboxUi {
 
         // 4. Center Engraved Nameplate + Live Auto-Gain Staging Readout & Toggle Button
         draw_center_nameplate(ui, &p, &r, s, state, power_on);
+
         // 5. Right Large Cream Pointer Knob: 5.14 kHz High Shelf (0.0 to +1.0 dB)
         let high_norm = state.get_param(P::HighEqDb);
         let high_plain = state.get_param_plain(P::HighEqDb);
@@ -188,7 +190,7 @@ impl EditorUi<MixboxParams> for MixboxUi {
             ui,
             state,
             P::HighEqDb,
-            p(584.0, 120.0),
+            p(536.0, 120.0),
             37.0 * s,
             s,
             high_norm,
@@ -214,8 +216,8 @@ impl EditorUi<MixboxParams> for MixboxUi {
             ui,
             state,
             P::Saturation,
-            p(716.0, 108.0),
-            22.0 * s,
+            p(658.0, 108.0),
+            21.0 * s,
             s,
             sat_idx,
             ["OFF", "1", "2", "3"],
@@ -225,21 +227,48 @@ impl EditorUi<MixboxParams> for MixboxUi {
 
         // Compact HQ 16x / 8x oversampling push-button tucked cleanly beneath TUBE SAT
         let sat_active = !matches!(sat_mode, SaturationMode::Off);
-        draw_hq_oversample_button(ui, r(682.0, 196.0, 68.0, 20.0), s, state, power_on && sat_active);
+        draw_hq_oversample_button(ui, r(624.0, 196.0, 68.0, 20.0), s, state, power_on && sat_active);
 
-        // 7. Right Output Trim Knob (-6.0 to +6.0 dB) + recessed stereo peak LED bar
+        // 7. Saturation Amount Knob (0% to 100%, default 100%)
+        let sat_amt_norm = state.get_param(P::SaturationAmount);
+        let sat_amt_plain = state.get_param_plain(P::SaturationAmount);
+        if let Some(new_amt) = self.draw_machined_knob(
+            ui,
+            state,
+            P::SaturationAmount,
+            p(732.0, 122.0),
+            19.0 * s,
+            s,
+            sat_amt_norm,
+            1.0,
+            &["0", "50", "100"],
+            false,
+            "SAT AMT",
+            &format_percent_readout(sat_amt_plain),
+            "Saturation Blend Amount (0% to 100%) · Double-click for 100%",
+            sat_active,
+        ) {
+            state.set_param(P::SaturationAmount, f64::from(new_amt));
+        }
+
+        // 8. Right Output Trim Knob (-6.0 to +6.0 dB) + recessed stereo peak LED bar
         let trim_norm = state.get_param(P::OutTrimDb);
         let trim_plain = state.get_param_plain(P::OutTrimDb);
-        if let Some(new_trim) = self.draw_trim_knob(
+        if let Some(new_trim) = self.draw_machined_knob(
             ui,
             state,
             P::OutTrimDb,
-            p(806.0, 122.0),
-            21.0 * s,
+            p(808.0, 122.0),
+            19.0 * s,
             s,
             trim_norm,
             0.5,
+            &["-6", "0", "+6"],
+            true,
+            "OUT TRIM",
             &format_trim_readout(trim_plain),
+            "Output Volume Trim (-6.0 to +6.0 dB) · Double-click for 0.0 dB",
+            true,
         ) {
             state.set_param(P::OutTrimDb, f64::from(new_trim));
         }
@@ -247,7 +276,7 @@ impl EditorUi<MixboxParams> for MixboxUi {
         let (tel_l, tel_r) = state.telemetry.out_peaks();
         let out_l = tel_l.max(state.get_meter(P::MeterL));
         let out_r = tel_r.max(state.get_meter(P::MeterR));
-        draw_mini_led_meters(ui.painter(), r(840.0, 60.0, 15.0, 118.0), s, out_l, out_r, power_on);
+        draw_mini_led_meters(ui.painter(), r(846.0, 60.0, 14.0, 118.0), s, out_l, out_r, power_on);
 
         // Request continuous repaint for smooth meter ballistics & AGC readout
         ui.ctx().request_repaint();
@@ -452,9 +481,9 @@ impl MixboxUi {
         updated
     }
 
-    /// Draw the compact right-side machined Output Trim knob (`-6.0` to `+6.0 dB`).
+    /// Draw a compact right-side machined aluminum knob (used for `SAT AMT` and `OUT TRIM`).
     #[allow(clippy::too_many_arguments)]
-    fn draw_trim_knob(
+    fn draw_machined_knob(
         &mut self,
         ui: &mut egui::Ui,
         state: &PluginContext<MixboxParams>,
@@ -464,16 +493,21 @@ impl MixboxUi {
         s: f32,
         norm: f32,
         default_norm: f32,
+        scale_labels: &[&str; 3],
+        highlight_center: bool,
+        title: &str,
         readout: &str,
+        tooltip: &str,
+        active: bool,
     ) -> Option<f32> {
         let hit = egui::Rect::from_center_size(
             center,
             egui::vec2(radius * 2.6, radius * 2.6),
         );
-        let id = ui.make_persistent_id(("trim_knob", param as u32));
+        let id = ui.make_persistent_id(("machined_knob", param as u32));
         let resp = ui
             .interact(hit, id, egui::Sense::click_and_drag())
-            .on_hover_text("Output Volume Trim (-6.0 to +6.0 dB) · Double-click for 0.0 dB");
+            .on_hover_text(tooltip);
 
         let mut updated = None;
         if resp.double_clicked() {
@@ -530,35 +564,36 @@ impl MixboxUi {
             let dir = egui::vec2(ang.cos(), ang.sin());
             let is_center = i == 3;
             let is_end = i == 0 || i == 6;
-            let outer = radius + if is_center || is_end { 10.0 * s } else { 7.5 * s };
+            let is_accent = if highlight_center { is_center } else { i == 6 };
+            let outer = radius + if is_center || is_end { 9.5 * s } else { 7.0 * s };
             painter.line_segment(
                 [center + dir * (radius + 4.0 * s), center + dir * outer],
                 egui::Stroke::new(
-                    if is_center { 1.5 * s } else { 1.0 * s },
-                    if is_center { ENGRAVED_GOLD } else { SILK_DIM },
+                    if is_accent { 1.45 * s } else { 1.0 * s },
+                    if is_accent && active { ENGRAVED_GOLD } else { SILK_DIM },
                 ),
             );
         }
         painter.text(
-            center + egui::vec2(-26.0 * s, 26.0 * s),
+            center + egui::vec2(-23.5 * s, 24.5 * s),
             egui::Align2::CENTER_CENTER,
-            "-6",
-            egui::FontId::proportional(8.5 * s),
+            scale_labels[0],
+            egui::FontId::proportional(8.0 * s),
             SILK_DIM,
         );
         painter.text(
-            center + egui::vec2(0.0, -(radius + 17.5 * s)),
+            center + egui::vec2(0.0, -(radius + 16.0 * s)),
             egui::Align2::CENTER_CENTER,
-            "0",
-            egui::FontId::proportional(9.0 * s),
-            ENGRAVED_GOLD,
+            scale_labels[1],
+            egui::FontId::proportional(8.5 * s),
+            if highlight_center && active { ENGRAVED_GOLD } else { SILK_DIM },
         );
         painter.text(
-            center + egui::vec2(26.0 * s, 26.0 * s),
+            center + egui::vec2(23.5 * s, 24.5 * s),
             egui::Align2::CENTER_CENTER,
-            "+6",
-            egui::FontId::proportional(8.5 * s),
-            SILK_DIM,
+            scale_labels[2],
+            egui::FontId::proportional(8.0 * s),
+            if !highlight_center && active { ENGRAVED_GOLD } else { SILK_DIM },
         );
 
         // Machined dark aluminum knob with chrome rim & ivory pointer
@@ -578,9 +613,10 @@ impl MixboxUi {
 
         let ang = start_angle + current * sweep;
         let dir = egui::vec2(ang.cos(), ang.sin());
+        let pointer_col = if active { CREAM_HI } else { SILK_DIM };
         painter.line_segment(
             [center + dir * (radius * 0.22), center + dir * (radius * 0.88)],
-            egui::Stroke::new(2.2 * s, CREAM_HI),
+            egui::Stroke::new(2.2 * s, pointer_col),
         );
 
         if resp.hovered() || resp.dragged() {
@@ -592,18 +628,18 @@ impl MixboxUi {
         }
 
         painter.text(
-            egui::pos2(center.x, center.y + radius + 47.0 * s),
+            egui::pos2(center.x, center.y + radius + 48.0 * s),
             egui::Align2::CENTER_CENTER,
-            "OUT TRIM",
+            title,
             egui::FontId::proportional(10.0 * s),
-            SILK_WHITE,
+            if active { SILK_WHITE } else { SILK_DIM },
         );
         painter.text(
-            egui::pos2(center.x, center.y + radius + 62.0 * s),
+            egui::pos2(center.x, center.y + radius + 63.0 * s),
             egui::Align2::CENTER_CENTER,
             readout,
             egui::FontId::monospace(9.5 * s),
-            ENGRAVED_GOLD,
+            if active { ENGRAVED_GOLD } else { SILK_FAINT },
         );
 
         updated
@@ -729,7 +765,7 @@ fn draw_center_nameplate(
     state: &PluginContext<MixboxParams>,
     power_on: bool,
 ) {
-    let cx = 458.0;
+    let cx = 416.0;
     let agc_on = state.get_param(P::AgcEnabled) >= 0.5;
 
     // Classic Neumann-inspired engraved model typography at faceplate center
@@ -1391,4 +1427,8 @@ fn format_trim_readout(val_db: f32) -> String {
     } else {
         format!("{val_db:+.1} dB")
     }
+}
+
+fn format_percent_readout(val_pct: f32) -> String {
+    format!("{:.0}%", val_pct.round())
 }
