@@ -19,6 +19,7 @@ Mixbox focuses dynamic subtle tube saturation on the upper frequencies From ther
 | **2.42 kHz** | `0.00` to `-1.00 dB` | Gently pulls back upper-mids to clean them up and tame harshness. |
 | **5.14 kHz** | `0.00` to `+1.00 dB` | Opens up the top end for extra air and clarity. |
 | **TUBE SAT** | `OFF` / `1` / `2` / `3` | Adds subtle upper-frequency tube saturation: **OFF** (clean EQ only), **1 – Presence** (warm, forward), **2 – Airy** (bright, open top-end sparkle), **3 – Pres + Airy** (both together). |
+| **SAT AMT** | `0%` to `100%` | Scales the saturation blend amount (defaults to `100%`, matching the full calibrated saturation level; dial down for an even subtler touch). |
 | **AGC ON / OFF** | On / Off | Automatically keeps your output loudness matched to your dry signal as you dial in EQ and saturation, with a live readout of the adjustment. |
 | **OUT TRIM** | `-6.0` to `+6.0 dB` | Fine output volume control after auto-gain. |
 
