@@ -145,9 +145,9 @@ checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
 name = "baseview-truce"
-version = "0.2.0"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6fb4cbfd2de5ff4ca35d9f59fc16019c3d3b5b1b429bf5af75eb14c4f26fb1c6"
+checksum = "6a735e58c981df71c8b960cf944d46d691db12161a72d952bcd003bb23abec17"
 dependencies = [
  "keyboard-types",
  "nix",
@@ -2001,9 +2001,9 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "truce"
-version = "7.0.1"
+version = "7.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2577ca0780b2700e739c0b6e82b0610e76df8f28408cc4f5f75627833ddcfb90"
+checksum = "685633ee5ef730874159c59e44f7095908937df5b176f3d4a7e3661cbc13cec5"
 dependencies = [
  "truce-clap",
  "truce-core",
@@ -2016,9 +2016,9 @@ dependencies = [
 
 [[package]]
 name = "truce-build"
-version = "7.0.1"
+version = "7.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b33688d14b235dce6b11267cc133d875828f988cf5d7e9b3e06c13f3709ff4ed"
+checksum = "dea6c9b599cd9ab30fca0b8dc0311d3cef302d7e86962fe45e079de2ac6387fa"
 dependencies = [
  "base64",
  "serde",
@@ -2029,9 +2029,9 @@ dependencies = [
 
 [[package]]
 name = "truce-clap"
-version = "7.0.1"
+version = "7.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba901fe3cd311a25ace205344a70dce10165eac794e5b275bca91e2c2613884b"
+checksum = "2ffe6c8c583cdc1212614cb25a4bb90b915133dc67b17236cabc5190ddff8b1a"
 dependencies = [
  "clap-sys",
  "crossbeam-queue",
@@ -2042,9 +2042,9 @@ dependencies = [
 
 [[package]]
 name = "truce-core"
-version = "7.0.1"
+version = "7.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "94559432628daf5b5f552df97e1120258cab2c71dab72ab414f6a3e8cc0ff483"
+checksum = "7ba39bf51e49e4b1c8a22f25540df75f69560a1d85abfa1ac7e7323855cfa954"
 dependencies = [
  "backtrace",
  "crossbeam-queue",
@@ -2056,9 +2056,9 @@ dependencies = [
 
 [[package]]
 name = "truce-cpu"
-version = "7.0.1"
+version = "7.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "318f6e75a0050a6f7bb4548ba624b3ed45ab56becad90bacd6f0699775328943"
+checksum = "fb721b44d098d794f57aa7dd7993ccae83f982f135db322bea7bcc199bb8c8a5"
 dependencies = [
  "tiny-skia",
  "truce-core",
@@ -2068,9 +2068,9 @@ dependencies = [
 
 [[package]]
 name = "truce-derive"
-version = "7.0.1"
+version = "7.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ff5246a799e3425eb57b7f091c80d5e6235a569e7143190544532b54b6aeb9b"
+checksum = "9912331f9f2fb788eba859816eceecf263c0908c7b6cfe10bd46676bbbf0a75d"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2083,9 +2083,9 @@ dependencies = [
 
 [[package]]
 name = "truce-driver"
-version = "7.0.1"
+version = "7.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ea50bb5cf293741f85a9c515fdafcb11441ad19fa678116dde5fa321f84cb2ed"
+checksum = "d70547e82a844212b92739fc7096b410a615cb635166879f716a7312ecdd268f"
 dependencies = [
  "truce-core",
  "truce-params",
@@ -2093,9 +2093,9 @@ dependencies = [
 
 [[package]]
 name = "truce-egui"
-version = "7.0.1"
+version = "7.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d8ea67104e5012ec04ed6ad9ccd2a37a10abc3fd2f4613f64675dab5f7c752fb"
+checksum = "a6b492c668218608bb17f958b5c0ceb4f9ec457e47840015ca2d4c48b96fb4ad"
 dependencies = [
  "baseview-truce",
  "egui",
@@ -2116,9 +2116,9 @@ dependencies = [
 
 [[package]]
 name = "truce-font"
-version = "7.0.1"
+version = "7.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a6ae16b8272849de32a3f3d9d3a57453c5d073b43930557a54fc68eada4fa7d8"
+checksum = "a59e1a46cd95a9b445b0ff5c1e1257ebebc7f086b4121d956c6cbeea9fbe6e24"
 dependencies = [
  "skrifa 0.43.2",
  "tiny-skia",
@@ -2126,9 +2126,9 @@ dependencies = [
 
 [[package]]
 name = "truce-gui"
-version = "7.0.1"
+version = "7.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1283035ff2b0e787659eea00fee146400b0c78025b448fd78b4928bd55c97c7d"
+checksum = "3e108ff79240f43292e58d161bb57c2e8882e9b1d6d86977fa88cb81212b999c"
 dependencies = [
  "baseview-truce",
  "log",
@@ -2150,9 +2150,9 @@ dependencies = [
 
 [[package]]
 name = "truce-gui-types"
-version = "7.0.1"
+version = "7.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0abb9fdeb7f6568ddbb3714673b0ba1888c58562ce2c113de35463c524bb060d"
+checksum = "d3ff4181988b84ece39563e65ec59782db4cb0c429480698ea098c526b7dc3ce"
 dependencies = [
  "objc2",
  "truce-core",
@@ -2160,9 +2160,9 @@ dependencies = [
 
 [[package]]
 name = "truce-gui-utils"
-version = "7.0.1"
+version = "7.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d320337cd27634a59d77408d2fde40946bd8da418029388816928f45d766d274"
+checksum = "f6f70db0ae2182ecf6297c6abb2b04e6bf2d59d49505933e47b0821034f76a12"
 dependencies = [
  "objc",
  "raw-window-handle 0.5.2",
@@ -2171,9 +2171,9 @@ dependencies = [
 
 [[package]]
 name = "truce-loader"
-version = "7.0.1"
+version = "7.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "948b7ea41f056eb337ae8b0f1e9c12a72822afb5861f1986aec0d159dd15723e"
+checksum = "ba241d9f0ffdc8978f86434824bb0acb9f83c5c5008eb8b79a7ea23d9e9e5af9"
 dependencies = [
  "crc32fast",
  "libloading 0.9.1",
@@ -2200,18 +2200,18 @@ dependencies = [
 
 [[package]]
 name = "truce-params"
-version = "7.0.1"
+version = "7.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "479784ccb7401fabaddf2cec1a4a4ce96e553258a159daa12d6aece751524b32"
+checksum = "143752922d9c89faaa58bb3a6cba75ea7ea90e6073efcbcf0c20af438a31f157"
 dependencies = [
  "bitflags 2.13.2",
 ]
 
 [[package]]
 name = "truce-plugin"
-version = "7.0.1"
+version = "7.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0bb07a33e5a9ca8685d8fa8af567fd3c186eb7bf9307818b84ad35bf3cb110e5"
+checksum = "94cb49f4047477c4e18db657cd03edbb02ad711d0fb7ca5eb3e6148838d357ef"
 dependencies = [
  "truce-core",
  "truce-gui-types",
@@ -2220,9 +2220,9 @@ dependencies = [
 
 [[package]]
 name = "truce-standalone"
-version = "7.0.1"
+version = "7.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7c9454d65d89bd422b1dadea334c18e04cb406325416afaa8e31ed056725b630"
+checksum = "649b04dd722bba3d8b62e2ac3c14396c8433365e32df92d0ba967bdd444d9339"
 dependencies = [
  "baseview-truce",
  "cpal",
@@ -2242,9 +2242,9 @@ dependencies = [
 
 [[package]]
 name = "truce-test"
-version = "7.0.1"
+version = "7.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "12bb24007975876c6cc1a327da5dabdc06de7233ef00110fdafebc9417055802"
+checksum = "db20aa660945baf9fb257e6f39b05cccca42c2d28fdb9ec77b1dc17f23e636da"
 dependencies = [
  "png",
  "toml",
@@ -2253,19 +2253,20 @@ dependencies = [
  "truce-driver",
  "truce-params",
  "truce-plugin",
+ "truce-utils",
 ]
 
 [[package]]
 name = "truce-utils"
-version = "7.0.1"
+version = "7.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "83cb433916eeffe52417f7f67bd42637fa4f99f7b69678815f1e132c43b2d0d5"
+checksum = "b96b8fa1a8746c64649866c91f94553f773e27df2c7dd9a4e1832ef63ae789ea"
 
 [[package]]
 name = "truce-vst2"
-version = "7.0.1"
+version = "7.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b7485a9d5583eeafd8086542028823d9a4095686a2d9aaecf9d90322f30348fa"
+checksum = "5b15ac5d4f34b0362b0a85531b74911987100e409fb60cb0d6ddfdcbb66ba2d9"
 dependencies = [
  "cc",
  "crossbeam-queue",
@@ -2275,9 +2276,9 @@ dependencies = [
 
 [[package]]
 name = "truce-vst3"
-version = "7.0.1"
+version = "7.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3e767f26330134a5795052eddeacf1ed1a244e71e3742a90b2fd1d18426f93bd"
+checksum = "23e574cbf9019fb71bf8097659d8f37777780b425f25395581bfb55ff15c043a"
 dependencies = [
  "cc",
  "crossbeam-queue",
