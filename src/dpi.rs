@@ -77,6 +77,7 @@ pub(crate) fn sanitize_scale(scale: f64) -> Option<f64> {
 /// logical width is 1280px and DAW chrome takes margins), this gently steps down
 /// only if `default_w * dpi_scale` would exceed 85% of the work area width or
 /// `default_h * dpi_scale` would exceed 80% of the work area height.
+#[cfg(any(target_os = "windows", test))]
 pub(crate) fn fit_initial_logical_size(
     default_w: u32,
     default_h: u32,
@@ -121,6 +122,7 @@ pub(crate) fn fit_initial_logical_size(
 /// `EguiEditor::apply_resize` into a `SetWindowPos` / swapchain-reconfigure
 /// oscillation loop when a DAW parent HWND includes extra chrome or non-4:1
 /// padding.
+#[cfg(any(target_os = "windows", test))]
 #[inline]
 pub(crate) fn fit_aspect_locked_physical_rect(
     parent_client: (u32, u32),
@@ -154,6 +156,7 @@ pub(crate) fn fit_aspect_locked_physical_rect(
 /// Targets the largest 4:1 aspect-locked box that fits within `parent_client`,
 /// with a ±2 px rounding tolerance so sub-pixel DPI rounding between Win32 and
 /// `baseview` never causes repeated `SetWindowPos` / swapchain reconfigures.
+#[cfg(any(target_os = "windows", test))]
 #[inline]
 pub(crate) fn reconcile_child_physical_size(
     parent_client: (u32, u32),
@@ -175,6 +178,7 @@ pub(crate) fn reconcile_child_physical_size(
 
 /// Decide whether a scale update requires asking the host to resize its frame,
 /// and what logical size should be requested.
+#[cfg(any(target_os = "windows", test))]
 #[inline]
 pub(crate) fn pending_scale_resize_target(
     is_open: bool,
@@ -209,6 +213,7 @@ pub(crate) fn pending_scale_resize_target(
 ///
 /// Returning `child_dpi_scale` whenever the Windows child HWND is live keeps
 /// `egui`, DX12 swapchain, and `baseview` pointer coordinates locked 1:1.
+#[cfg(any(target_os = "windows", test))]
 #[inline]
 pub(crate) fn effective_win32_egui_scale(
     host_scale: f64,
@@ -227,8 +232,11 @@ pub struct DpiAwareEditor<P: Params + 'static> {
     /// and sent to `request_resize`), kept separate from `inner.size()` which on
     /// Windows must match `baseview`'s `GetDpiForWindow` coordinate space.
     host_logical_size: (u32, u32),
+    #[cfg(target_os = "windows")]
     host_scale: Option<f64>,
+    #[cfg(target_os = "windows")]
     uses_system_scale: bool,
+    #[cfg(target_os = "windows")]
     is_open: bool,
     #[cfg(target_os = "windows")]
     win_state: Option<win32::Win32SyncState>,
@@ -242,8 +250,11 @@ impl<P: Params + 'static> DpiAwareEditor<P> {
         Self {
             inner,
             host_logical_size,
+            #[cfg(target_os = "windows")]
             host_scale: None,
+            #[cfg(target_os = "windows")]
             uses_system_scale: false,
+            #[cfg(target_os = "windows")]
             is_open: false,
             #[cfg(target_os = "windows")]
             win_state: None,
@@ -323,6 +334,7 @@ impl<P: Params + 'static> DpiAwareEditor<P> {
 /// child_dpi_scale` prevents `EguiWindowHandler::apply_resize` from calling
 /// `Window::resize` with a size that disagrees with the actual parent HWND
 /// client rect and oscillating against `sync_windows_geometry`.
+#[cfg(any(target_os = "windows", test))]
 #[inline]
 pub(crate) fn translate_logical_size_for_win32_dpi(
     host_logical: (u32, u32),
@@ -346,10 +358,6 @@ pub(crate) fn translate_logical_size_for_win32_dpi(
     (w.clamp(min.0.max(1), max.0), h.clamp(min.1.max(1), max.1))
 }
 
-// SAFETY: `Win32SyncState` contains raw `HWND` pointers only accessed on the
-// host GUI thread inside `Editor::open` / `idle` / `close` (same guarantee as
-// `EguiEditor`'s own `baseview::WindowHandle`).
-unsafe impl<P: Params + 'static> Send for DpiAwareEditor<P> {}
 
 impl<P: Params + 'static> Editor for DpiAwareEditor<P> {
     fn size(&self) -> (u32, u32) {
@@ -424,7 +432,10 @@ impl<P: Params + 'static> Editor for DpiAwareEditor<P> {
         let ctx_for_sync = context.clone();
 
         self.inner.open(parent, context);
-        self.is_open = true;
+        #[cfg(target_os = "windows")]
+        {
+            self.is_open = true;
+        }
 
         #[cfg(target_os = "windows")]
         if !parent_hwnd.is_null() {
@@ -458,9 +469,9 @@ impl<P: Params + 'static> Editor for DpiAwareEditor<P> {
     }
 
     fn close(&mut self) {
-        self.is_open = false;
         #[cfg(target_os = "windows")]
         {
+            self.is_open = false;
             self.win_state = None;
             self.pending_host_resize = None;
         }
@@ -557,11 +568,12 @@ impl<P: Params + 'static> Editor for DpiAwareEditor<P> {
         let Some(scale) = sanitize_scale(factor) else {
             return;
         };
-        let prev = self.host_scale;
-        self.host_scale = Some(scale);
 
         #[cfg(target_os = "windows")]
         {
+            let prev = self.host_scale;
+            self.host_scale = Some(scale);
+
             // While a Win32 baseview child HWND is open, keep `EguiEditor`'s
             // internal scale synced to `GetDpiForWindow(child_hwnd)` rather than
             // letting a stale/default `1.0` from `truce-vst3`'s post-open replay
@@ -591,13 +603,15 @@ impl<P: Params + 'static> Editor for DpiAwareEditor<P> {
         }
         #[cfg(not(target_os = "windows"))]
         {
-            let _ = prev;
             self.inner.set_scale_factor(scale);
         }
     }
 
     fn set_uses_system_scale(&mut self, yes: bool) {
-        self.uses_system_scale = yes;
+        #[cfg(target_os = "windows")]
+        {
+            self.uses_system_scale = yes;
+        }
         self.inner.set_uses_system_scale(yes);
     }
 
@@ -622,6 +636,11 @@ mod win32 {
         pub(super) last_synced_parent: Option<(u32, u32)>,
         pub(super) last_applied_dpi_scale: f64,
     }
+
+    // SAFETY: `Win32SyncState` contains raw `HWND` pointers only accessed on the
+    // host GUI thread inside `Editor::open` / `idle` / `close` (same guarantee as
+    // `EguiEditor`'s own `baseview::WindowHandle`).
+    unsafe impl Send for Win32SyncState {}
 
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
