@@ -1,3 +1,4 @@
+pub mod dpi;
 pub mod dsp;
 pub mod gui;
 
@@ -5,6 +6,9 @@ use std::sync::Arc;
 use truce::prelude::*;
 use truce_egui::EguiEditor;
 
+use crate::dpi::{
+    DpiAwareEditor, MAX_EDITOR_HEIGHT, MAX_EDITOR_WIDTH, MIN_EDITOR_HEIGHT, MIN_EDITOR_WIDTH,
+};
 use crate::dsp::{MixboxDsp, SaturationMode, UiTelemetry};
 use crate::gui::{EDITOR_HEIGHT, EDITOR_WIDTH, MixboxUi};
 
@@ -199,15 +203,17 @@ impl PluginLogic for Mixbox {
     }
 
     fn editor(params: Arc<MixboxParams>) -> Box<dyn Editor> {
-        EguiEditor::with_ui(
+        let egui_editor = EguiEditor::with_ui(
             params,
             (EDITOR_WIDTH, EDITOR_HEIGHT),
             MixboxUi::default(),
         )
         .resizable(true)
-        .min_size((EDITOR_WIDTH * 3 / 4, EDITOR_HEIGHT * 3 / 4))
-        .aspect_ratio(Some((EDITOR_WIDTH, EDITOR_HEIGHT)))
-        .into_editor()
+        .min_size((MIN_EDITOR_WIDTH, MIN_EDITOR_HEIGHT))
+        .max_size((MAX_EDITOR_WIDTH, MAX_EDITOR_HEIGHT))
+        .aspect_ratio(Some((EDITOR_WIDTH, EDITOR_HEIGHT)));
+
+        DpiAwareEditor::new(egui_editor).into_editor()
     }
 }
 

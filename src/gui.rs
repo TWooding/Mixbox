@@ -79,9 +79,12 @@ impl EditorUi<MixboxParams> for MixboxUi {
     fn ui(&mut self, ui: &mut egui::Ui, state: &PluginContext<MixboxParams>) {
         // Fill the entire available viewport and scale proportionally from 960x240 base grid.
         let rect = ui.max_rect();
+        if rect.width() <= 1.0 || rect.height() <= 1.0 {
+            return;
+        }
         let sx = rect.width() / (EDITOR_WIDTH as f32);
         let sy = rect.height() / (EDITOR_HEIGHT as f32);
-        let s = sx.min(sy);
+        let s = sx.min(sy).max(1.0e-3);
         let ox = rect.left() + (rect.width() - (EDITOR_WIDTH as f32) * s) * 0.5;
         let oy = rect.top() + (rect.height() - (EDITOR_HEIGHT as f32) * s) * 0.5;
         let panel = egui::Rect::from_min_size(
