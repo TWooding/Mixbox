@@ -244,11 +244,22 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cargo/bin/truce-format-lv2
-          key: truce-format-lv2-linux-${{ env.TRUCE_FORMAT_LV2_VERSION }}
+          key: truce-format-lv2-linux-${{ env.TRUCE_FORMAT_LV2_VERSION }}-truce-${{ env.CARGO_TRUCE_VERSION }}
 
       - name: Install truce-format-lv2
         if: steps.cache-truce-format-lv2.outputs.cache-hit != 'true'
-        run: cargo install --locked truce-format-lv2 --version ${{ env.TRUCE_FORMAT_LV2_VERSION }}
+        run: |
+          set -euo pipefail
+          # truce-format-lv2 7.0.0 ships a Cargo.lock pinned to truce-build 7.0.0
+          # (metadata schema 1), while truce 7.0.2 emits schema 2. Its Cargo.toml
+          # already allows `truce-build = "~7.0"`, so build from the crates.io
+          # tarball without the stale lockfile to link truce-build 7.0.2.
+          TMP="$(mktemp -d)"
+          curl -fsSL "https://crates.io/api/v1/crates/truce-format-lv2/${TRUCE_FORMAT_LV2_VERSION}/download" \
+            | tar -xz -C "$TMP"
+          rm -f "$TMP/truce-format-lv2-${TRUCE_FORMAT_LV2_VERSION}/Cargo.lock"
+          cargo install --path "$TMP/truce-format-lv2-${TRUCE_FORMAT_LV2_VERSION}" --force
+          rm -rf "$TMP"
 
       - name: Build & package Linux tarball (x86_64)
         run: |
